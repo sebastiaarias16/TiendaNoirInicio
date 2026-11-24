@@ -11,6 +11,9 @@ import Register from './pages/Register';
 import Verify from './pages/Verify';
 import Orders from './pages/Orders';
 import PaymentStatus from './pages/PaymentStatus';
+import FirstAccess from './pages/FirstAccess';
+import AdminVipLeads from './pages/AdminVipLeads';
+import PrivacyPolicy from './pages/PrivacyPolicy';
 import { getUser, logout } from './api/auth';
 import './App.css';
 
@@ -53,6 +56,10 @@ const App = () => {
           <Route path="/register" element={<Register />} />
           <Route path="/verify/:token" element={<Verify />} />
           <Route path="/orders" element={<Orders />} />
+          <Route path="/first-access" element={<FirstAccess />} />
+          <Route path="/admin/vip-leads" element={<AdminVipLeads user={user} />} />
+          <Route path="/politica-de-privacidad" element={<PrivacyPolicy />} />
+          <Route path="/privacidad" element={<PrivacyPolicy />} />
           <Route path="/payment/status" element={<PaymentStatus />} />
           <Route path="/payment/success" element={<PaymentStatus />} />
           <Route path="/payment/pending" element={<PaymentStatus />} />

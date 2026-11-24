@@ -138,6 +138,15 @@ const Navbar = ({ user, onLogout }) => {
               </Link>
             </li>
             <li>
+              <Link
+                to="/first-access"
+                className={`nav-item-link ${location.pathname === '/first-access' ? 'active' : ''}`}
+                style={{ color: '#D4AF37' }}
+              >
+                FIRST ACCESS
+              </Link>
+            </li>
+            <li>
               <a
                 href="/#manifesto"
                 onClick={handlePhilosophyClick}
@@ -179,6 +188,17 @@ const Navbar = ({ user, onLogout }) => {
                     >
                       Mis Compras
                     </Link>
+                    {user?.role === 'admin' && (
+                      <Link
+                        to="/admin/vip-leads"
+                        role="menuitem"
+                        className="dropdown-link"
+                        style={{ color: '#D4AF37' }}
+                        onClick={() => setUserDropdownOpen(false)}
+                      >
+                        Panel VIP Leads
+                      </Link>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -255,6 +275,16 @@ const Navbar = ({ user, onLogout }) => {
                   </Link>
                 </li>
                 <li>
+                  <Link
+                    to="/first-access"
+                    className={location.pathname === '/first-access' ? 'active' : ''}
+                    onClick={() => setMobileMenuOpen(false)}
+                    style={{ color: '#D4AF37' }}
+                  >
+                    FIRST ACCESS // VIP
+                  </Link>
+                </li>
+                <li>
                   <a href="/#manifesto" onClick={handlePhilosophyClick}>
                     NOIR // MANIFIESTO
                   </a>
@@ -299,6 +329,21 @@ const Navbar = ({ user, onLogout }) => {
                   >
                     Mis Compras
                   </Link>
+                  {user?.role === 'admin' && (
+                    <Link
+                      to="/admin/vip-leads"
+                      className="noir-btn noir-btn-secondary"
+                      style={{
+                        width: '100%',
+                        marginBottom: '10px',
+                        color: '#D4AF37',
+                        borderColor: '#D4AF37',
+                      }}
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      Panel VIP Leads
+                    </Link>
+                  )}
                   <button
                     type="button"
                     className="btn-text"

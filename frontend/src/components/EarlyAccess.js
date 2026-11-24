@@ -1,16 +1,9 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
+import { FiArrowRight } from 'react-icons/fi';
 
 const EarlyAccess = () => {
-  const [email, setEmail] = useState('');
-  const [submitted, setSubmitted] = useState(false);
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (!email || !/\S+@\S+\.\S+/.test(email)) return;
-    setSubmitted(true);
-  };
-
   return (
     <section
       style={{
@@ -18,127 +11,129 @@ const EarlyAccess = () => {
         backgroundColor: 'var(--noir-bg-primary)',
         borderTop: '1px solid var(--noir-border-subtle)',
       }}
-      aria-label="Acceso prioritario a la comunidad NOIR"
+      aria-label="Acceso prioritario a la cápsula NOIR ORIGEN"
     >
       <div
         className="container-editorial"
         style={{
           backgroundColor: 'var(--noir-bg-secondary)',
-          border: '1px solid var(--noir-border-subtle)',
+          border: '1px solid rgba(212, 175, 55, 0.25)',
           padding: 'clamp(40px, 6vw, 80px) clamp(24px, 5vw, 64px)',
           textAlign: 'center',
-          maxWidth: '820px',
+          maxWidth: '860px',
           margin: '0 auto',
+          position: 'relative',
+          overflow: 'hidden',
         }}
       >
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: '2px',
+            background: 'linear-gradient(90deg, transparent, #d4af37, transparent)',
+          }}
+        />
+
         <motion.span
           className="editorial-label"
-          style={{ marginBottom: 'var(--space-sm)' }}
+          style={{
+            marginBottom: 'var(--space-sm)',
+            color: '#d4af37',
+            letterSpacing: '0.2em',
+            fontWeight: 700,
+            display: 'inline-block',
+          }}
           initial={{ opacity: 0 }}
           whileInView={{ opacity: 1 }}
           viewport={{ once: true }}
         >
-          COMMUNITY &bull; EARLY ACCESS
+          COMMUNITY &bull; NOIR FIRST ACCESS
         </motion.span>
 
         <motion.h2
           style={{
-            fontSize: 'clamp(1.8rem, 3.8vw, 3rem)',
-            fontWeight: 800,
+            fontSize: 'clamp(1.8rem, 4vw, 3.2rem)',
+            fontWeight: 900,
             letterSpacing: 'var(--tracking-tight)',
-            lineHeight: 1.1,
+            lineHeight: 1.05,
             margin: 'var(--space-sm) 0 var(--space-md)',
+            textTransform: 'uppercase',
           }}
           initial={{ opacity: 0, y: 15 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
           transition={{ duration: 0.6 }}
         >
-          BE FIRST TO EVOLVE.
+          THE FIRST TO EVOLVE.
         </motion.h2>
 
         <motion.p
           style={{
-            maxWidth: '520px',
+            maxWidth: '620px',
             margin: '0 auto var(--space-xl)',
             fontSize: '0.94rem',
             color: 'var(--noir-text-secondary)',
-            lineHeight: 1.6,
+            lineHeight: 1.65,
           }}
           initial={{ opacity: 0 }}
           whileInView={{ opacity: 1 }}
           viewport={{ once: true }}
           transition={{ duration: 0.6, delay: 0.1 }}
         >
-          Únete a la lista prioritaria para recibir acceso anticipado al próximo drop, ediciones limitadas y eventos exclusivos de NOIR en Colombia.
+          Asegura tu lugar en la lista preferencial antes del lanzamiento oficial de la primera colección <strong>NOIR ORIGEN</strong>.
+          Disfruta de <strong>48 horas de acceso anticipado</strong>, prioridad de contacto al abrirse el drop, preferencia de talla registrada sujeta a disponibilidad, atención personalizada vía WhatsApp y reconocimiento honorífico como Founding Member.
         </motion.p>
 
-        {submitted ? (
-          <div
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={{ duration: 0.5, delay: 0.2 }}
+        >
+          <Link
+            to="/first-access"
+            className="noir-btn noir-btn-primary"
             style={{
-              padding: 'var(--space-md) var(--space-lg)',
-              backgroundColor: 'rgba(197, 168, 128, 0.08)',
-              border: '1px solid var(--noir-accent-champagne)',
-              maxWidth: '480px',
-              margin: '0 auto',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '12px',
+              padding: '16px 36px',
+              backgroundColor: 'var(--noir-gold-antique)',
+              color: '#080A0E',
+              fontWeight: 800,
+              fontSize: '0.88rem',
+              letterSpacing: '0.14em',
+              textDecoration: 'none',
+              borderRadius: 0,
             }}
           >
-            <p
-              style={{
-                margin: 0,
-                color: 'var(--noir-text-primary)',
-                fontWeight: 600,
-                fontSize: '0.9rem',
-                letterSpacing: 'var(--tracking-wide)',
-                textTransform: 'uppercase',
-              }}
-            >
-              Has ingresado al acceso prioritario de NOIR.
-            </p>
-            <span
-              style={{
-                fontSize: '0.72rem',
-                color: 'var(--noir-text-muted)',
-                display: 'block',
-                marginTop: '6px',
-              }}
-            >
-              (Suscripción registrada en interfaz &bull; Se conectará al backend de correos en fase posterior)
-            </span>
-          </div>
-        ) : (
-          <form
-            onSubmit={handleSubmit}
-            style={{
-              display: 'flex',
-              maxWidth: '480px',
-              margin: '0 auto',
-              gap: 'var(--space-xs)',
-              flexWrap: 'wrap',
-            }}
-          >
-            <input
-              type="email"
-              placeholder="Ingresa tu correo electrónico"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              aria-label="Correo electrónico para lista de espera"
-              style={{
-                flex: '1 1 260px',
-                padding: '14px 18px',
-                fontSize: '0.88rem',
-              }}
-            />
-            <button
-              type="submit"
-              className="noir-btn noir-btn-primary"
-              style={{ flex: '0 0 auto', padding: '14px 24px' }}
-            >
-              JOIN THE WAITLIST
-            </button>
-          </form>
-        )}
+            <span>REGISTRARME EN FIRST ACCESS // VIP</span>
+            <FiArrowRight size={18} />
+          </Link>
+        </motion.div>
+
+        <div
+          style={{
+            marginTop: '32px',
+            display: 'flex',
+            justifyContent: 'center',
+            gap: '20px',
+            fontSize: '0.74rem',
+            color: 'var(--noir-gold-luminous)',
+            letterSpacing: '0.12em',
+            textTransform: 'uppercase',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>&bull; ACCESO ANTICIPADO 48H</span>
+          <span>&bull; PRIORIDAD DE CONTACTO</span>
+          <span>&bull; PREFERENCIA DE TALLA</span>
+          <span>&bull; CONCIERGE WHATSAPP</span>
+          <span>&bull; FOUNDING MEMBER</span>
+        </div>
       </div>
     </section>
   );

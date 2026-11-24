@@ -6,29 +6,36 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,300..800;1,14..32,300..800&family=Syne:wght@500;600;700;800&display=swap');
 
 :root {
+  /* Brand Luxury Identity Palette */
+  --noir-deep-black: #080A0E;
+  --noir-night-blue: #101827;
+  --noir-gold-antique: #C6A15B;
+  --noir-gold-luminous: #E8C982;
+
   /* Surface Colors */
-  --noir-bg-primary: #080808;
-  --noir-bg-secondary: #121212;
-  --noir-bg-tertiary: #181818;
-  --noir-bg-elevated: #1E1E1E;
-  --noir-bg-overlay: rgba(8, 8, 8, 0.75);
+  --noir-bg-primary: #080A0E;
+  --noir-bg-secondary: #101827;
+  --noir-bg-tertiary: #161F32;
+  --noir-bg-elevated: #1D283F;
+  --noir-bg-overlay: rgba(8, 10, 14, 0.85);
 
   /* Borders & Dividers */
-  --noir-border-subtle: rgba(255, 255, 255, 0.08);
-  --noir-border-medium: rgba(255, 255, 255, 0.16);
-  --noir-border-focus: rgba(255, 255, 255, 0.35);
+  --noir-border-subtle: rgba(198, 161, 91, 0.15);
+  --noir-border-medium: rgba(198, 161, 91, 0.3);
+  --noir-border-focus: rgba(232, 201, 130, 0.6);
 
   /* Typography Colors (High Contrast, WCAG AA Compliant) */
   --noir-text-primary: #F5F5F7;
-  --noir-text-secondary: #A1A1A1;
-  --noir-text-muted: #737373;
-  --noir-text-inverse: #080808;
+  --noir-text-secondary: #A1A8B8;
+  --noir-text-muted: #717A8C;
+  --noir-text-inverse: #080A0E;
 
-  /* Restrained Metallic / Champagne Accents (Accents ONLY, never dominant) */
-  --noir-accent-champagne: #C5A880;
-  --noir-accent-gold-subtle: #D4AF37;
+  /* Metallic & Gold Accents */
+  --noir-accent-champagne: #C6A15B;
+  --noir-accent-gold-subtle: #C6A15B;
+  --noir-accent-gold-luminous: #E8C982;
   --noir-accent-bronze: #8C7355;
-  --noir-accent-hover: #D8BD98;
+  --noir-accent-hover: #E8C982;
 
   /* Backward compatibility aliases */
   --color-primary: #080808;

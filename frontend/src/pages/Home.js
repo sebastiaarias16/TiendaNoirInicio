@@ -2,10 +2,8 @@ import React from 'react';
 import Hero from '../components/Hero';
 import BrandStatement from '../components/BrandStatement';
 import DropShowcase from '../components/DropShowcase';
-import GenderSplit from '../components/GenderSplit';
-import EditorialSection from '../components/EditorialSection';
+import About from '../components/About';
 import Manifesto from '../components/Manifesto';
-import FeaturedCollection from '../components/FeaturedCollection';
 import EarlyAccess from '../components/EarlyAccess';
 import Footer from '../components/Footer';
 import '../styles/Home.css';
@@ -13,31 +11,25 @@ import '../styles/Home.css';
 const Home = () => {
   return (
     <main className="home-container" id="main-content">
-      {/* 1 & 2: Campaign Hero */}
+      {/* 1. Campaign Hero: Evolution is Discipline & Logo */}
       <Hero />
 
-      {/* 3: THE NEW STANDARD Brand Statement */}
+      {/* 2. Presentación de Marca: Filosofía, Disciplina y Símbolo de la Pantera */}
       <BrandStatement />
 
-      {/* 4: DROP 01 / Featured Products Showcase */}
+      {/* 3. Colección ORIGEN — Collection 001: 3 Referencias Oficiales */}
       <DropShowcase />
 
-      {/* 5: Men's & Women's Collection Split */}
-      <GenderSplit />
+      {/* 4. The Build / Historia de la Marca y Fundadores */}
+      <About />
 
-      {/* 6: Editorial / Lifestyle Section */}
-      <EditorialSection />
-
-      {/* 7: EVOLUTION IS DISCIPLINE Manifesto */}
+      {/* 5. Manifiesto NOIR */}
       <Manifesto />
 
-      {/* 8: Featured Products / Sets Collection */}
-      <FeaturedCollection />
-
-      {/* 9: Early Access / Community Section */}
+      {/* 6. First Access / Acceso VIP Preferencial */}
       <EarlyAccess />
 
-      {/* 10: Premium Editorial Footer */}
+      {/* 7. Footer Editorial */}
       <Footer />
     </main>
   );

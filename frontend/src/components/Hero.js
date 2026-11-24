@@ -9,18 +9,18 @@ import '../styles/hero.css';
 const slides = [
   {
     image: fondo1,
-    label: 'NOIR APPAREL &bull; DROP 01',
+    label: 'NOIR ORIGEN &bull; COLLECTION 001',
     subtitle: 'Rendimiento anatómico y presencia en cada movimiento.',
   },
   {
     image: fondo2,
-    label: 'DISCIPLINA &bull; EVOLUCIÓN',
-    subtitle: 'Prendas de compresión estructuradas para resistir la máxima intensidad.',
+    label: 'DISCIPLINA &bull; EVOLUCIÓN CONSTANTE',
+    subtitle: 'Prendas atléticas de alta ingeniería estructuradas para resistir la máxima intensidad.',
   },
   {
     image: fondo3,
-    label: 'THE NEW STANDARD &bull; BOGOTÁ',
-    subtitle: 'Diseñado en Colombia para quienes evolucionan sin atajos.',
+    label: 'THE NEW STANDARD &bull; BOGOTÁ, COLOMBIA',
+    subtitle: 'Diseñado para atletas y líderes que evolucionan sin atajos.',
   },
 ];
 
@@ -34,9 +34,9 @@ const Hero = () => {
     return () => clearInterval(timer);
   }, []);
 
-  const scrollToStatement = (e) => {
+  const scrollToColeccionOrigen = (e) => {
     e.preventDefault();
-    const target = document.getElementById('brand-statement');
+    const target = document.getElementById('coleccion-origen');
     if (target) {
       target.scrollIntoView({ behavior: 'smooth' });
     }
@@ -68,31 +68,47 @@ const Hero = () => {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 1.0, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
         >
-          <span
-            className="editorial-label hero-category-label"
-            dangerouslySetInnerHTML={{ __html: slides[currentSlide].label }}
-          />
+          {/* Brand Emblem / Logotype Badge */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '16px' }}>
+            <img
+              src="/Img/logo.svg"
+              alt="NOIR Emblem"
+              style={{ height: '32px', width: 'auto', filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.6))' }}
+            />
+            <span
+              className="editorial-label hero-category-label"
+              style={{ margin: 0, color: 'var(--noir-gold-antique)', letterSpacing: '0.22em', fontSize: '0.78rem' }}
+              dangerouslySetInnerHTML={{ __html: slides[currentSlide].label }}
+            />
+          </div>
 
           <h1 className="hero-headline">
             NOIR
-            <span className="hero-headline-sub">THE NEW STANDARD.</span>
+            <span className="hero-headline-sub" style={{ color: 'var(--noir-gold-antique)' }}>
+              EVOLUTION IS DISCIPLINE.
+            </span>
           </h1>
 
-          <p className="hero-statement">
-            BUILT FOR THOSE WHO EVOLVE.
+          <p className="hero-statement" style={{ color: 'var(--noir-text-secondary)', lineHeight: 1.6, maxWidth: '620px' }}>
+            Ropa deportiva de alta ingeniería y siluetas streetwear contemporáneas. Confección de precisión en Bogotá para quienes transforman la disciplina en su único estándar.
           </p>
 
           <div className="hero-actions">
-            <Link to="/products" className="noir-btn noir-btn-primary hero-btn-main">
-              SHOP THE DROP
-            </Link>
             <a
-              href="#brand-statement"
-              onClick={scrollToStatement}
-              className="noir-btn noir-btn-secondary hero-btn-secondary"
+              href="#coleccion-origen"
+              onClick={scrollToColeccionOrigen}
+              className="noir-btn noir-btn-primary hero-btn-main"
+              style={{ backgroundColor: 'var(--noir-gold-antique)', color: '#080A0E', fontWeight: 800 }}
             >
-              DISCOVER NOIR
+              DESCUBRIR ORIGEN
             </a>
+            <Link
+              to="/first-access"
+              className="noir-btn noir-btn-secondary hero-btn-secondary"
+              style={{ borderColor: 'var(--noir-gold-antique)', color: 'var(--noir-gold-luminous)' }}
+            >
+              FIRST ACCESS // VIP
+            </Link>
           </div>
         </motion.div>
 

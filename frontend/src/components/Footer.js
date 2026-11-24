@@ -55,6 +55,11 @@ const Footer = () => {
               <li>
                 <Link to="/products">Colección Completa</Link>
               </li>
+              <li>
+                <Link to="/first-access" style={{ color: '#D4AF37' }}>
+                  NOIR First Access
+                </Link>
+              </li>
             </ul>
           </div>
 
@@ -73,6 +78,9 @@ const Footer = () => {
               </li>
               <li>
                 <Link to="/checkout">Carrito de Compras</Link>
+              </li>
+              <li>
+                <Link to="/politica-de-privacidad">Tratamiento de Datos</Link>
               </li>
             </ul>
           </div>
@@ -103,9 +111,13 @@ const Footer = () => {
         {/* Bottom Legal & Copyright */}
         <div className="footer-bottom-bar">
           <p className="footer-copyright">
-            &copy; {new Date().getFullYear()} NOIR APPAREL. BOGOTÁ, COLOMBIA. TODOS LOS DERECHOS RESERVADOS.
+            &copy; {new Date().getFullYear()} NOIR. BOGOTÁ, COLOMBIA. TODOS LOS DERECHOS RESERVADOS.
           </p>
           <div className="footer-legal-links">
+            <Link to="/politica-de-privacidad" className="legal-item" style={{ color: 'rgba(255,255,255,0.7)', textDecoration: 'underline' }}>
+              Tratamiento de Datos Personales
+            </Link>
+            <span className="legal-divider">&bull;</span>
             <span className="legal-item">EVOLUTION IS DISCIPLINE</span>
             <span className="legal-divider">&bull;</span>
             <span className="legal-item">THE NEW STANDARD</span>
