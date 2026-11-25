@@ -1,11 +1,11 @@
 /**
- * NOIR FIRST ACCESS — PRUEBA REAL EN BASE DE DATOS DE STAGING (MongoDB Atlas)
+ * NOIR FIRST ACCESS — PRUEBA INTEGRADA EN BASE DEDICADA DE PRUEBAS
  *
  * Propósito:
  * 1. Validar el ciclo completo: Registro -> Deduplicación -> Autorización -> Panel Admin -> PATCH status -> Exportación CSV.
- * 2. Operar EXCLUSIVAMENTE contra la base de datos aislada 'noir_staging' en MongoDB Atlas.
- * 3. Garantizar que la base de producción ('default') permanezca 100% intacta (0 registros).
- * 4. Limpiar completamente 'noir_staging' al finalizar.
+ * 2. Operar solo contra URI y base de pruebas dedicadas, con nombre noir_staging_test.
+ * 3. Todas las operaciones quedan limitadas a una base de pruebas dedicada y validada.
+ * 4. Limpiar solo los registros identificados por este test.
  */
 
 const path = require('path');
@@ -21,7 +21,7 @@ const User = require('../models/User');
 const vipRoutes = require('../routes/vipRoutes');
 
 console.log('🧪 ========================================================');
-console.log('🧪 NOIR FIRST ACCESS — PRUEBA REAL EN MONGODB ATLAS (STAGING)');
+console.log('🧪 NOIR FIRST ACCESS — PRUEBA EN BASE DEDICADA DE PRUEBAS');
 console.log('🧪 ========================================================');
 
 // Helper para socket duplex en memoria para peticiones HTTP
@@ -122,22 +122,32 @@ function makeRequest(server, options, postData) {
 }
 
 async function runStagingSuite() {
-  if (!process.env.MONGO_URI) {
-    throw new Error('MONGO_URI no configurado en backend/.env');
+  const STAGING_DB_NAME = 'noir_staging_test';
+  const stagingUri = process.env.NOIR_STAGING_TEST_MONGO_URI;
+  if (!stagingUri || process.env.NOIR_STAGING_TEST_DB_NAME !== STAGING_DB_NAME) {
+    console.log('⏭️ SKIP stagingFlow: requiere NOIR_STAGING_TEST_MONGO_URI y NOIR_STAGING_TEST_DB_NAME=noir_staging_test.');
+    return;
   }
+  const productionUri = process.env.MONGO_URI;
+  const uriHost = (uri) => { try { return new URL(uri).hostname.toLowerCase(); } catch { return null; } };
+  if (!productionUri || !uriHost(stagingUri) || uriHost(stagingUri) === uriHost(productionUri)) {
+    throw new Error('ABORTANDO: URI de pruebas ausente, inválida o alojada en el mismo servidor que MONGO_URI.');
+  }
+  console.log(`🔌 Conectando a la base aislada: [${STAGING_DB_NAME}]...`);
 
-  const STAGING_DB_NAME = 'noir_staging';
-  console.log(`🔌 Conectando a MongoDB Atlas en base aislada: [${STAGING_DB_NAME}]...`);
-
-  await mongoose.connect(process.env.MONGO_URI, {
+  await mongoose.connect(stagingUri, {
     dbName: STAGING_DB_NAME,
   });
 
   const activeDbName = mongoose.connection.name;
   console.log(`🔒 Base de datos activa en conexión: [${activeDbName}]`);
   if (activeDbName !== STAGING_DB_NAME) {
+    await mongoose.disconnect();
     throw new Error(`ABORTANDO: La base de datos no es ${STAGING_DB_NAME}. Protegiendo datos de producción.`);
   }
+
+  const testPhone = `+57${'3' + Math.floor(100000000 + Math.random() * 899999999)}`;
+  const testEmails = ['admin@staging.test.invalid', 'user@staging.test.invalid'];
 
   // Configurar servidor Express
   const app = express();
@@ -159,19 +169,19 @@ async function runStagingSuite() {
 
   try {
     // 0. Preparar colección y usuarios en staging
-    await VipLead.deleteMany({});
-    await User.deleteMany({ email: /@staging-test\.noir\.co$/ });
+    await VipLead.deleteMany({ phone: testPhone });
+    await User.deleteMany({ email: { $in: testEmails } });
 
     const stagingAdminUser = await User.create({
       name: 'Admin Staging Tester',
-      email: 'admin@staging-test.noir.co',
+      email: 'admin@staging.test.invalid',
       password: 'hashed_password_staging',
       role: 'admin',
     });
 
     const stagingRegularUser = await User.create({
       name: 'Regular Staging Tester',
-      email: 'user@staging-test.noir.co',
+      email: 'user@staging.test.invalid',
       password: 'hashed_password_staging',
       role: 'user',
     });
@@ -183,15 +193,15 @@ async function runStagingSuite() {
       expiresIn: '1h',
     });
 
-    await VipLead.init(); // Asegurar índice único phone_1 en Atlas
+    await VipLead.init(); // Asegurar índice único phone_1 en MongoDB
 
-    // 1. Registro inicial en Atlas staging
+    // 1. Registro inicial en la base de pruebas
     const resReg = await makeRequest(
       server,
       { method: 'POST', path: '/api/vip/register' },
       {
-        fullName: 'Santiago Real Staging',
-        phone: '312 425 2861',
+        fullName: 'NOIR Staging Test',
+        phone: testPhone.slice(3),
         city: 'Bogotá D.C.',
         interestedProducts: ['NO-OR-001 Oversized Tee'],
         sizes: ['NO-OR-001 Oversized Tee: M'],
@@ -201,16 +211,16 @@ async function runStagingSuite() {
       }
     );
     record(
-      'Registro público inicial persiste BSON real en Atlas con estado 201 Created',
+      'Registro público inicial persiste el documento de prueba con estado 201 Created',
       resReg.status === 201 && resReg.json?.success === true && resReg.json?.updated === false,
       `Status: ${resReg.status}, body: ${resReg.body}`
     );
 
     // Verificar en la base de datos real
-    const leadInDb = await VipLead.findOne({ phone: '+573124252861' });
+    const leadInDb = await VipLead.findOne({ phone: testPhone });
     record(
-      'Verificación directa en MongoDB Atlas: documento persistido con teléfono normalizado',
-      leadInDb && leadInDb.fullName === 'Santiago Real Staging' && leadInDb.status === 'new',
+      'Verificación directa en la base de pruebas: documento de prueba persistido con teléfono normalizado',
+      leadInDb && leadInDb.fullName === 'NOIR Staging Test' && leadInDb.status === 'new',
       `Lead en BD: ${JSON.stringify(leadInDb)}`
     );
 
@@ -219,8 +229,8 @@ async function runStagingSuite() {
       server,
       { method: 'POST', path: '/api/vip/register' },
       {
-        fullName: 'Santiago Real Staging Actualizado',
-        phone: '+573124252861',
+        fullName: 'NOIR Staging Test Updated',
+        phone: testPhone,
         city: 'Medellín',
         interestedProducts: ["NO-OR-002M Men's Training Shorts"],
         sizes: ["NO-OR-002M Men's Training Shorts: L"],
@@ -229,18 +239,18 @@ async function runStagingSuite() {
       }
     );
     record(
-      'Deduplicación por teléfono en Atlas responde 200 OK y marca updated: true',
+      'Deduplicación por teléfono en la base de pruebas responde 200 OK y marca updated: true',
       resDup.status === 200 && resDup.json?.success === true && resDup.json?.updated === true,
       `Status: ${resDup.status}, body: ${resDup.body}`
     );
 
-    const leadUpdatedInDb = await VipLead.findOne({ phone: '+573124252861' });
+    const leadUpdatedInDb = await VipLead.findOne({ phone: testPhone });
     record(
-      'Deduplicación en Atlas unifica productos e incrementa updateHistory sin duplicar registro',
+      'Deduplicación en la base de pruebas unifica productos e incrementa updateHistory sin duplicar registro',
       leadUpdatedInDb &&
         leadUpdatedInDb.interestedProducts.length === 2 &&
         leadUpdatedInDb.updateHistory.length === 1 &&
-        (await VipLead.countDocuments({ phone: '+573124252861' })) === 1,
+        (await VipLead.countDocuments({ phone: testPhone })) === 1,
       `Historial: ${leadUpdatedInDb?.updateHistory?.length}`
     );
 
@@ -263,7 +273,7 @@ async function runStagingSuite() {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     record(
-      'Usuario con role: admin accede a /api/vip/leads con métricas de prospectos en Atlas',
+      'Usuario con role: admin accede a /api/vip/leads con métricas de prospectos en la base de pruebas',
       resAdmin.status === 200 && resAdmin.json?.leads?.length === 1 && resAdmin.json?.total === 1,
       `Status: ${resAdmin.status}, leads: ${resAdmin.json?.leads?.length}, total: ${resAdmin.json?.total}`
     );
@@ -283,7 +293,7 @@ async function runStagingSuite() {
       }
     );
     record(
-      'PATCH /api/vip/leads/:id/status actualiza estado a contacted y almacena notas en Atlas',
+      'PATCH /api/vip/leads/:id/status actualiza estado a contacted y almacena notas en la base de pruebas',
       resPatch.status === 200 && resPatch.json?.lead?.status === 'contacted',
       `Status: ${resPatch.status}, body: ${resPatch.body}`
     );
@@ -296,36 +306,22 @@ async function runStagingSuite() {
     });
     const hasBom = resCsv.body.charCodeAt(0) === 0xfeff;
     const hasHeaders = resCsv.body.includes('Nombre Completo') && resCsv.body.includes('Teléfono');
-    const hasLeadData = resCsv.body.includes('Santiago Real Staging Actualizado');
+    const hasLeadData = resCsv.body.includes('NOIR Staging Test Updated');
     record(
-      'GET /api/vip/leads/export/csv genera archivo CSV RFC-4180 con BOM UTF-8 y datos reales',
+      'GET /api/vip/leads/export/csv genera archivo CSV RFC-4180 con BOM UTF-8 y datos de prueba',
       resCsv.status === 200 && hasBom && hasHeaders && hasLeadData,
       `Status: ${resCsv.status}, BOM: ${hasBom}`
     );
 
     // Limpieza integral de colecciones en staging
     console.log(`🧹 Purgando colecciones en base de datos aislada [${STAGING_DB_NAME}]...`);
-    await VipLead.deleteMany({});
-    await User.deleteMany({ email: /@staging-test\.noir\.co$/ });
+    await VipLead.deleteMany({ phone: testPhone });
+    await User.deleteMany({ email: { $in: testEmails } });
     console.log(`✨ Colecciones de [${STAGING_DB_NAME}] purgadas satisfactoriamente.`);
   } finally {
     if (server.listening) server.close();
     await mongoose.disconnect();
   }
-
-  // Verificación de seguridad en producción
-  console.log('🔍 Verificando integridad de base de datos de producción...');
-  await mongoose.connect(process.env.MONGO_URI);
-  const prodDbName = mongoose.connection.name;
-  const prodLeadCount = await VipLead.countDocuments({});
-  console.log(`🛡️ Base de producción: [${prodDbName}], Prospectos VIP registrados: [${prodLeadCount}]`);
-  await mongoose.disconnect();
-
-  record(
-    'Base de datos de producción permanece 100% limpia (0 registros de prueba)',
-    prodLeadCount === 0,
-    `Registros encontrados en producción: ${prodLeadCount}`
-  );
 
   console.log('========================================================');
   console.log(`🏁 RESULTADOS STAGING SUITE: ${passed}/${total} pruebas pasaron exitosamente.`);

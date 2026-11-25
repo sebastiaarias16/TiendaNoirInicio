@@ -1,8 +1,13 @@
 import { render, screen } from '@testing-library/react';
 import App from './App';
+import { CartProvider } from './CartContext';
 
-test('renders learn react link', () => {
-  render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+test('renders the NOIR ORIGEN collection on the home route', () => {
+  render(
+    <CartProvider>
+      <App />
+    </CartProvider>
+  );
+
+  expect(screen.getByRole('region', { name: /Colección NOIR ORIGEN/i })).toBeInTheDocument();
 });

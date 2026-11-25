@@ -447,6 +447,67 @@ function verifyTextIntegrity(text, expectedHash) {
   return actualHash === expectedHash;
 }
 
+// ============================================================================
+// MECANISMO DE PREPARACIÓN PARA VERSIÓN 1.2 (DIRECCIÓN DE NOTIFICACIONES)
+// NOTA: Esta versión NO se encuentra activa ni publicada en producción.
+// Permanece como generador blueprint en estado borrador hasta que la dirección
+// física autorizada para notificaciones sea formalmente suministrada; conforme a la decisión vigente, puede ser residencial de manera temporal.
+// ============================================================================
+function buildVersion1_2Draft(authorizedNotificationAddress, options = {}) {
+  if (
+    !authorizedNotificationAddress ||
+    typeof authorizedNotificationAddress !== 'string' ||
+    authorizedNotificationAddress.trim().length < 5
+  ) {
+    throw new Error('VERSION_1_2_ERROR: Se requiere una dirección física real y autorizada para notificaciones.');
+  }
+
+  const cleanAddress = authorizedNotificationAddress.trim();
+  const effectiveDate = options.effectiveDate || new Date();
+
+  const noticeText = VERSION_1_1_PRIVACY_NOTICE
+    .replace('Versión 1.1).', 'Versión 1.2).')
+    .replace(/Dirección de Notificaciones: [^•]*/, `Dirección de Notificaciones: ${cleanAddress}`);
+
+  const policyText = VERSION_1_1_POLICY_TEXT
+    .replace(
+      'POLÍTICA DE TRATAMIENTO DE DATOS PERSONALES - NOIR (VERSIÓN 1.1)',
+      'POLÍTICA DE TRATAMIENTO DE DATOS PERSONALES - NOIR (VERSIÓN 1.2)'
+    )
+    .replace(
+      /Dirección de Notificaciones: [^\r\n]*/,
+      `Dirección de Notificaciones: ${cleanAddress}`
+    )
+    .replace(
+      /- Correspondencia Física: [^\r\n]*/,
+      `- Correspondencia Física: ${cleanAddress}`
+    );
+
+  return {
+    version: '1.2',
+    status: 'draft', // No activa ni publicada
+    publishedAt: null,
+    effectiveDate,
+    controllerName: 'Sebastián Arias Mulato',
+    controllerType: 'persona_natural',
+    tradeName: 'NOIR',
+    notificationAddress: cleanAddress,
+    habeasDataEmail: 'noiroff2025@gmail.com',
+    contactPhone: '+57 312 425 2861',
+    policyTitle: 'POLÍTICA DE TRATAMIENTO DE DATOS PERSONALES (V1.2)',
+    policyText,
+    policySha256: computeSha256(policyText),
+    privacyNoticeTitle: 'AVISO DE PRIVACIDAD FIRST ACCESS (V1.2)',
+    privacyNoticeText: noticeText,
+    privacyNoticeSha256: computeSha256(noticeText),
+    mandatoryConsentText: VERSION_1_1_MANDATORY_TEXT,
+    mandatoryConsentSha256: computeSha256(VERSION_1_1_MANDATORY_TEXT),
+    marketingConsentText: VERSION_1_1_MARKETING_TEXT,
+    marketingConsentSha256: computeSha256(VERSION_1_1_MARKETING_TEXT),
+    isImmutable: true,
+  };
+}
+
 module.exports = {
   computeSha256,
   getHmacKeyConfig,
@@ -459,5 +520,6 @@ module.exports = {
   getActiveLegalVersion,
   listLegalVersions,
   verifyTextIntegrity,
+  buildVersion1_2Draft,
   LEGAL_VERSIONS,
 };
