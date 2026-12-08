@@ -17,6 +17,41 @@ const {
 const { releaseOrderStock } = require('../services/stockService');
 const generateInvoicePDF = require('../utils/generateInvoicePDF');
 const sendInvoiceEmail = require('../utils/sendInvoiceEmail');
+const {
+  URL_TOKEN_FORBIDDEN_MESSAGE,
+  hasUrlTokenParam,
+  authorizeOrderAccess,
+} = require('../utils/orderAuthorization');
+
+function buildPaymentStatusPayload(order, includePii, fallbackTxId = undefined) {
+  const basePayload = {
+    orderId: order._id,
+    orderNumber: order.orderNumber,
+    total: order.total,
+    subtotal: order.subtotal,
+    shippingCost: order.shippingCost,
+    city: order.city,
+    paymentMethod: order.paymentMethod,
+    paymentProvider: order.paymentProvider,
+    paymentStatus: order.paymentStatus,
+    orderStatus: order.orderStatus,
+    paymentReference: order.paymentReference,
+    paymentTransactionId: order.paymentTransactionId || fallbackTxId,
+    paymentStatusMessage: order.paymentStatusMessage,
+    paidAt: order.paidAt,
+    paymentExpiresAt: order.paymentExpiresAt,
+    brebReference: order.brebReference,
+  };
+
+  if (includePii) {
+    basePayload.customerName = order.customerName;
+    basePayload.customerEmail = order.customerEmail;
+    basePayload.phone = order.phone;
+    basePayload.shippingAddress = order.shippingAddress;
+  }
+
+  return basePayload;
+}
 
 /**
  * Helper to trigger invoice generation and dispatch confirmation email
@@ -74,7 +109,12 @@ async function processApprovedOrderSideEffects(order) {
  */
 router.post('/wompi/create', async (req, res) => {
   try {
-    const { orderId, userId } = req.body;
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
+    // Extraer únicamente orderId; ignorar userId, montos, moneda o referencias enviadas por el cliente
+    const { orderId } = req.body;
 
     if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
       return res.status(400).json({ error: 'Identificador de orden inválido.' });
@@ -85,9 +125,10 @@ router.post('/wompi/create', async (req, res) => {
       return res.status(404).json({ error: 'Orden no encontrada en el sistema.' });
     }
 
-    // Verify user ownership if authenticated
-    if (userId && order.userId.toString() !== userId.toString()) {
-      return res.status(403).json({ error: 'No autorizado para procesar esta orden.' });
+    // Autorización estricta: propietario JWT (registrado), X-Guest-Token (invitado) o admin
+    const authResult = await authorizeOrderAccess(req, order);
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
     }
 
     // Check if already paid
@@ -124,7 +165,7 @@ router.post('/wompi/create', async (req, res) => {
     const currency = 'COP';
 
     // Generate unique payment reference: NOIR-YYYY-XXXXXX-TIMESTAMP
-    const uniqueRef = `${order.orderNumber || `NOIR-${order._id.slice(-6).toUpperCase()}`}-${Date.now()}`;
+    const uniqueRef = `${order.orderNumber || `NOIR-${String(order._id).slice(-6).toUpperCase()}`}-${Date.now()}`;
     const integritySignature = generateIntegritySignature(uniqueRef, amountInCents, currency);
 
     const frontendBase = process.env.FRONTEND_URL || 'http://localhost:3000';
@@ -249,7 +290,6 @@ router.post('/wompi/webhook', async (req, res) => {
 
     // 6. State Machine Transitions
     const oldPaymentStatus = order.paymentStatus;
-    const oldOrderStatus = order.orderStatus;
 
     if (authoritativeStatus === 'APPROVED') {
       order.paymentStatus = 'APPROVED';
@@ -339,6 +379,11 @@ router.post('/wompi/webhook', async (req, res) => {
  */
 router.get('/:orderId', async (req, res) => {
   try {
+    // Rechazo absoluto de credenciales en parámetros URL
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
     const { orderId } = req.params;
 
     if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
@@ -348,6 +393,12 @@ router.get('/:orderId', async (req, res) => {
     const order = await Order.findById(orderId).populate('products.productId', 'nombre precio imagen');
     if (!order) {
       return res.status(404).json({ error: 'Orden no encontrada.' });
+    }
+
+    // Autorización estricta: X-Guest-Token para invitados, Bearer JWT del propietario (o admin) para registrados
+    const authResult = await authorizeOrderAccess(req, order);
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
     }
 
     // Check expiration on access
@@ -501,6 +552,11 @@ async function syncOrderWithWompiTx(order, wompiTx) {
  */
 router.get('/status/by-reference/:reference', async (req, res) => {
   try {
+    // Rechazo absoluto de credenciales en parámetros URL
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
     const { reference } = req.params;
     if (!reference) {
       return res.status(400).json({ error: 'Referencia requerida.' });
@@ -520,28 +576,9 @@ router.get('/status/by-reference/:reference', async (req, res) => {
       }
     }
 
-    return res.json({
-      orderId: order._id,
-      orderNumber: order.orderNumber,
-      total: order.total,
-      subtotal: order.subtotal,
-      shippingCost: order.shippingCost,
-      city: order.city,
-      customerName: order.customerName,
-      customerEmail: order.customerEmail,
-      phone: order.phone,
-      shippingAddress: order.shippingAddress,
-      paymentMethod: order.paymentMethod,
-      paymentProvider: order.paymentProvider,
-      paymentStatus: order.paymentStatus,
-      orderStatus: order.orderStatus,
-      paymentReference: order.paymentReference,
-      paymentTransactionId: order.paymentTransactionId,
-      paymentStatusMessage: order.paymentStatusMessage,
-      paidAt: order.paidAt,
-      paymentExpiresAt: order.paymentExpiresAt,
-      brebReference: order.brebReference,
-    });
+    // Mantener compatibilidad con redirección Wompi: PII solo se entrega si el solicitante está autorizado
+    const authResult = await authorizeOrderAccess(req, order);
+    return res.json(buildPaymentStatusPayload(order, authResult.ok));
   } catch (error) {
     console.error('❌ Error consultando pago por referencia:', error.message);
     return res.status(500).json({ error: 'Error al consultar estado por referencia.' });
@@ -554,6 +591,11 @@ router.get('/status/by-reference/:reference', async (req, res) => {
  */
 router.get('/status/by-transaction/:transactionId', async (req, res) => {
   try {
+    // Rechazo absoluto de credenciales en parámetros URL
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
     const { transactionId } = req.params;
     if (!transactionId) {
       return res.status(400).json({ error: 'ID de transacción requerido.' });
@@ -579,28 +621,9 @@ router.get('/status/by-transaction/:transactionId', async (req, res) => {
       return res.status(404).json({ error: 'No se encontró una orden con dicha transacción.' });
     }
 
-    return res.json({
-      orderId: order._id,
-      orderNumber: order.orderNumber,
-      total: order.total,
-      subtotal: order.subtotal,
-      shippingCost: order.shippingCost,
-      city: order.city,
-      customerName: order.customerName,
-      customerEmail: order.customerEmail,
-      phone: order.phone,
-      shippingAddress: order.shippingAddress,
-      paymentMethod: order.paymentMethod,
-      paymentProvider: order.paymentProvider,
-      paymentStatus: order.paymentStatus,
-      orderStatus: order.orderStatus,
-      paymentReference: order.paymentReference,
-      paymentTransactionId: order.paymentTransactionId || transactionId,
-      paymentStatusMessage: order.paymentStatusMessage,
-      paidAt: order.paidAt,
-      paymentExpiresAt: order.paymentExpiresAt,
-      brebReference: order.brebReference,
-    });
+    // Mantener compatibilidad con redirección Wompi: PII solo se entrega si el solicitante está autorizado
+    const authResult = await authorizeOrderAccess(req, order);
+    return res.json(buildPaymentStatusPayload(order, authResult.ok, transactionId));
   } catch (error) {
     console.error('❌ Error consultando pago por transacción:', error.message);
     return res.status(500).json({ error: 'Error al consultar estado por transacción.' });
@@ -614,6 +637,11 @@ router.get('/status/by-transaction/:transactionId', async (req, res) => {
  */
 router.post('/breb/submit-proof', async (req, res) => {
   try {
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
+    // Extraer únicamente campos permitidos; nunca confiar en userId del body
     const { orderId, brebReference, brebProof } = req.body;
 
     if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
@@ -625,29 +653,67 @@ router.post('/breb/submit-proof', async (req, res) => {
       return res.status(404).json({ error: 'Orden no encontrada.' });
     }
 
-    if (order.paymentStatus === 'APPROVED') {
+    // Autorización estricta sobre la orden (propietario JWT, invitado X-Guest-Token o admin)
+    const authResult = await authorizeOrderAccess(req, order);
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
+
+    if (order.paymentStatus === 'APPROVED' || order.orderStatus === 'CONFIRMED') {
       return res.status(400).json({ error: 'Esta orden ya fue aprobada y pagada.' });
+    }
+
+    if (order.stockReleased || order.orderStatus === 'CANCELLED' || order.paymentStatus === 'EXPIRED') {
+      return res.status(409).json({
+        error: 'Esta orden fue cancelada o expiró y no admite nuevos comprobantes.',
+      });
+    }
+
+    if (order.paymentMethod !== 'BREB') {
+      return res.status(400).json({
+        error: 'El comprobante Bre-B solo aplica para órdenes creadas con método de pago Bre-B.',
+      });
+    }
+
+    const cleanRef = typeof brebReference === 'string' ? brebReference.trim() : '';
+    const cleanProof = typeof brebProof === 'string' ? brebProof.trim() : '';
+    if (!cleanRef) {
+      return res.status(400).json({ error: 'La referencia del comprobante Bre-B es obligatoria.' });
+    }
+
+    // Evitar duplicaciones de comprobantes sobre la misma orden
+    const hasExistingProof =
+      Boolean(order.brebReference && String(order.brebReference).trim()) ||
+      (Array.isArray(order.paymentAuditTrail) &&
+        order.paymentAuditTrail.some((ev) => ev && ev.eventType === 'BREB_PROOF_SUBMITTED'));
+    if (hasExistingProof) {
+      return res.status(409).json({
+        error: 'Ya existe un comprobante Bre-B registrado para esta orden en proceso de verificación.',
+        duplicate: true,
+      });
     }
 
     order.paymentMethod = 'BREB';
     order.paymentProvider = 'MANUAL_BREB';
     order.paymentStatus = 'PENDING';
     order.orderStatus = 'PENDING_PAYMENT';
-    order.brebReference = (brebReference || '').trim();
-    order.brebProof = (brebProof || '').trim();
+    order.brebReference = cleanRef;
+    order.brebProof = cleanProof;
     order.paymentUpdatedAt = new Date();
 
     order.paymentAuditTrail.push({
       eventType: 'BREB_PROOF_SUBMITTED',
       provider: 'MANUAL_BREB',
       reference: order.orderNumber,
+      oldStatus: order.paymentStatus,
+      newStatus: 'PENDING',
       timestamp: new Date(),
-      details: { brebReference, brebProof },
+      details: { brebReference: cleanRef, brebProof: cleanProof, submittedBy: authResult.mode },
     });
 
     await order.save();
 
-    console.log(`📲 Comprobante Bre-B recibido para orden ${order.orderNumber}. Ref: ${brebReference}`);
+    console.log(`📲 Comprobante Bre-B recibido para orden ${order.orderNumber}.`);
 
     return res.json({
       message: 'Comprobante recibido exitosamente. Tu orden se encuentra en proceso de verificación por nuestro equipo.',
@@ -669,6 +735,11 @@ router.post('/breb/submit-proof', async (req, res) => {
  */
 router.post('/breb/verify/:orderId', authMiddleware, async (req, res) => {
   try {
+    // Rechazo absoluto de credenciales en parámetros URL
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
     const { orderId } = req.params;
     const { approved, notes } = req.body;
 

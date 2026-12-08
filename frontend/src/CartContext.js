@@ -11,17 +11,25 @@ export const useCart = () => useContext(CartContext);
  */
 const normalizeCartItem = (item) => {
   if (!item) return null;
+  const tallas = Array.isArray(item.tallas) && item.tallas.length > 0
+    ? item.tallas
+    : (item.talla ? [item.talla] : ['S', 'M', 'L']);
+
+  const colores = Array.isArray(item.colores) && item.colores.length > 0
+    ? item.colores
+    : (item.color ? [item.color] : ['Negro']);
+
   const selectedSize = (
     item.selectedSize ||
     item.talla ||
-    (Array.isArray(item.tallas) && item.tallas[0]) ||
+    tallas[0] ||
     'M'
   ).toString().trim().toUpperCase();
 
   const selectedColor = (
     item.selectedColor ||
     item.color ||
-    (Array.isArray(item.colores) && item.colores[0]) ||
+    colores[0] ||
     'Negro'
   ).toString().trim();
 
@@ -30,6 +38,8 @@ const normalizeCartItem = (item) => {
 
   return {
     ...item,
+    tallas,
+    colores,
     selectedSize,
     selectedColor,
     cartKey,
@@ -73,11 +83,19 @@ export const CartProvider = ({ children }) => {
   const addToCart = (product, quantityToAdd = 1, sizeOverride = null, colorOverride = null) => {
     if (!product) return;
 
+    const tallas = Array.isArray(product.tallas) && product.tallas.length > 0
+      ? product.tallas
+      : (product.talla ? [product.talla] : ['S', 'M', 'L']);
+
+    const colores = Array.isArray(product.colores) && product.colores.length > 0
+      ? product.colores
+      : (product.color ? [product.color] : ['Negro']);
+
     const size = (
       sizeOverride ||
       product.selectedSize ||
       product.talla ||
-      (Array.isArray(product.tallas) && product.tallas[0]) ||
+      tallas[0] ||
       'M'
     ).toString().trim().toUpperCase();
 
@@ -85,7 +103,7 @@ export const CartProvider = ({ children }) => {
       colorOverride ||
       product.selectedColor ||
       product.color ||
-      (Array.isArray(product.colores) && product.colores[0]) ||
+      colores[0] ||
       'Negro'
     ).toString().trim();
 
@@ -102,6 +120,8 @@ export const CartProvider = ({ children }) => {
             const newQty = Math.min(item.quantity + qty, maxStock);
             return {
               ...item,
+              tallas,
+              colores,
               quantity: newQty,
               selectedSize: size,
               selectedColor: color,
@@ -114,6 +134,8 @@ export const CartProvider = ({ children }) => {
         const initialQty = Math.min(qty, maxStock);
         const newItem = {
           ...product,
+          tallas,
+          colores,
           selectedSize: size,
           selectedColor: color,
           cartKey: key,
@@ -123,7 +145,6 @@ export const CartProvider = ({ children }) => {
       }
     });
 
-    // Automatically trigger cart drawer for instant feedback
     setIsCartDrawerOpen(true);
   };
 
@@ -183,41 +204,74 @@ export const CartProvider = ({ children }) => {
   };
 
   /**
-   * Updates an item's selected variant (e.g. from checkout or drawer).
+   * Updates an item's selected variant (size and/or color).
+   * Validates against available options and stock.
+   * If target variant already exists in the cart, consolidates the lines up to maxStock.
    */
   const updateCartItemVariant = (oldCartKey, newSize, newColor) => {
     setCartItems(prev => {
       const itemToUpdate = prev.find(item => item.cartKey === oldCartKey || item._id === oldCartKey);
       if (!itemToUpdate) return prev;
 
-      const size = (newSize || itemToUpdate.selectedSize).toString().trim().toUpperCase();
-      const color = (newColor || itemToUpdate.selectedColor).toString().trim();
+      // Validate new size is allowed
+      let size = itemToUpdate.selectedSize;
+      if (newSize) {
+        const candidateSize = newSize.toString().trim().toUpperCase();
+        if (Array.isArray(itemToUpdate.tallas) && itemToUpdate.tallas.length > 0) {
+          if (itemToUpdate.tallas.includes(candidateSize)) {
+            size = candidateSize;
+          }
+        } else {
+          size = candidateSize;
+        }
+      }
+
+      // Validate new color is allowed
+      let color = itemToUpdate.selectedColor;
+      if (newColor) {
+        const candidateColor = newColor.toString().trim();
+        if (Array.isArray(itemToUpdate.colores) && itemToUpdate.colores.length > 0) {
+          if (itemToUpdate.colores.includes(candidateColor)) {
+            color = candidateColor;
+          }
+        } else {
+          color = candidateColor;
+        }
+      }
+
       const newKey = getCartItemKey(itemToUpdate, size, color);
 
-      // If the target variant already exists in another line, merge quantities!
-      const existingTarget = prev.find(item => item.cartKey === newKey && item !== itemToUpdate);
-      if (existingTarget) {
+      // If unchanged, return prev
+      if (newKey === itemToUpdate.cartKey) return prev;
+
+      const maxStock = typeof itemToUpdate.stock === 'number' ? itemToUpdate.stock : 999;
+
+      // If another line in the cart already has this exact target variant:
+      const existingTargetIndex = prev.findIndex(item => item.cartKey === newKey);
+      if (existingTargetIndex > -1) {
         return prev
-          .filter(item => item !== itemToUpdate)
+          .filter(item => item.cartKey !== itemToUpdate.cartKey)
           .map(item => {
-            if (item === existingTarget) {
-              const maxStock = typeof item.stock === 'number' ? item.stock : 999;
+            if (item.cartKey === newKey) {
+              const mergedQuantity = Math.min(item.quantity + itemToUpdate.quantity, maxStock);
               return {
                 ...item,
-                quantity: Math.min(item.quantity + itemToUpdate.quantity, maxStock),
+                quantity: mergedQuantity,
               };
             }
             return item;
           });
       }
 
+      // Otherwise, update the current line in-place with the new variant and new cartKey
       return prev.map(item => {
-        if (item.cartKey === oldCartKey || item._id === oldCartKey) {
+        if (item.cartKey === itemToUpdate.cartKey) {
           return {
             ...item,
             selectedSize: size,
             selectedColor: color,
             cartKey: newKey,
+            quantity: Math.min(item.quantity, maxStock),
           };
         }
         return item;
@@ -225,9 +279,9 @@ export const CartProvider = ({ children }) => {
     });
   };
 
-  const clearCart = () => {
-    setCartItems([]);
-  };
+  const clearCart = useCallback(() => {
+    setCartItems((prev) => (prev.length === 0 ? prev : []));
+  }, []);
 
   // Calculated totals
   const subtotal = cartItems.reduce(

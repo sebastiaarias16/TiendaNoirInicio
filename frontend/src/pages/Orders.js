@@ -12,14 +12,18 @@ import {
   FiArrowRight,
   FiShoppingBag,
 } from 'react-icons/fi';
+import { buildApiUrl } from '../config/apiConfig';
+import { downloadInvoicePdf } from '../api/api';
 import '../styles/orders.css';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
 
 function Orders() {
   const [orders, setOrders] = useState([]);
   const [userId, setUserId] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [invoiceError, setInvoiceError] = useState('');
+  const [downloadingOrderId, setDownloadingOrderId] = useState(null);
 
   useEffect(() => {
     try {
@@ -38,22 +42,58 @@ function Orders() {
       return;
     }
 
+    let isMounted = true;
     const fetchOrders = async () => {
       try {
-        const res = await axios.get(`${API_URL}/api/orders/user/${userId}`);
-        setOrders(res.data);
+        setFetchError('');
+        const token = localStorage.getItem('token');
+        const res = await axios.get(buildApiUrl(`/orders/user/${userId}`), {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (isMounted) {
+          setOrders(Array.isArray(res.data) ? res.data : []);
+        }
       } catch (err) {
         console.error('❌ Error al obtener órdenes:', err);
+        if (isMounted) {
+          const status = err.response?.status;
+          const serverErr = err.response?.data?.error;
+          if (status === 401 || status === 403) {
+            setFetchError(
+              serverErr || 'Tu sesión expiró o no tienes autorización. Por favor inicia sesión nuevamente.'
+            );
+          } else {
+            setFetchError(
+              serverErr || 'No fue posible cargar tu historial de órdenes. Intenta nuevamente en unos momentos.'
+            );
+          }
+        }
       } finally {
-        setLoading(false);
+        if (isMounted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchOrders();
+    return () => {
+      isMounted = false;
+    };
   }, [userId]);
 
-  const handleDownloadInvoice = (orderId) => {
-    window.open(`${API_URL}/api/invoice/generate-invoice/${orderId}`, '_blank');
+  const handleDownloadInvoice = async (orderId) => {
+    setInvoiceError('');
+    setDownloadingOrderId(orderId);
+    try {
+      await downloadInvoicePdf(orderId);
+    } catch (err) {
+      console.error('❌ Error descargando factura:', err);
+      setInvoiceError(
+        err.message || 'No fue posible descargar la factura PDF en este momento. Intenta nuevamente.'
+      );
+    } finally {
+      setDownloadingOrderId(null);
+    }
   };
 
   const getStatusBadge = (order) => {
@@ -130,7 +170,28 @@ function Orders() {
             <h1 className="orders-main-title">MIS ÓRDENES</h1>
           </div>
 
-          {orders.length === 0 ? (
+          {invoiceError && (
+            <div
+              className="checkout-alert-error"
+              role="alert"
+              style={{ marginBottom: '1.5rem' }}
+            >
+              <FiAlertTriangle size={18} className="alert-icon" aria-hidden="true" />
+              <span>{invoiceError}</span>
+            </div>
+          )}
+
+          {fetchError ? (
+            <div className="orders-empty-card" role="alert">
+              <FiAlertTriangle size={48} className="empty-icon" style={{ color: '#EF4444' }} />
+              <span className="editorial-label" style={{ color: '#EF4444' }}>ERROR DE CONSULTA</span>
+              <h2>NO PUDIMOS CARGAR TUS ÓRDENES</h2>
+              <p>{fetchError}</p>
+              <Link to="/login" className="noir-btn noir-btn-primary">
+                INICIAR SESIÓN
+              </Link>
+            </div>
+          ) : orders.length === 0 ? (
             <div className="orders-empty-card">
               <FiShoppingBag size={48} className="empty-icon" />
               <span className="editorial-label">AÚN NO TIENES COMPRAS</span>
@@ -144,9 +205,10 @@ function Orders() {
             <div className="orders-list">
               {orders.map((order) => {
                 const orderNum =
-                  order.orderNumber || `NOIR-${order._id.slice(-6).toUpperCase()}`;
+                  order.orderNumber || `NOIR-${String(order._id).slice(-6).toUpperCase()}`;
                 const isPendingWompi =
                   order.paymentStatus === 'PENDING' && order.paymentProvider === 'WOMPI';
+                const isDownloadingThis = downloadingOrderId === order._id;
 
                 return (
                   <article className="order-card" key={order._id}>
@@ -206,9 +268,10 @@ function Orders() {
                         type="button"
                         className="noir-btn noir-btn-secondary order-action-btn"
                         onClick={() => handleDownloadInvoice(order._id)}
+                        disabled={isDownloadingThis}
                       >
                         <FiFileText size={15} />
-                        <span>Descargar Factura</span>
+                        <span>{isDownloadingThis ? 'Descargando...' : 'Descargar Factura'}</span>
                       </button>
 
                       {isPendingWompi && (

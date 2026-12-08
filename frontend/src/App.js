@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import CartDrawer from './components/CartDrawer';
+import ScrollToTop from './components/ScrollToTop';
 import Home from './pages/Home';
 import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
@@ -9,6 +10,8 @@ import Checkout from './pages/Checkout';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Verify from './pages/Verify';
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
 import Orders from './pages/Orders';
 import PaymentStatus from './pages/PaymentStatus';
 import FirstAccess from './pages/FirstAccess';
@@ -43,6 +46,7 @@ const App = () => {
 
   return (
     <Router>
+      <ScrollToTop />
       <div className="app-wrapper">
         <Navbar user={user} onLogout={handleLogout} />
         <CartDrawer />
@@ -54,6 +58,8 @@ const App = () => {
           <Route path="/checkout" element={<Checkout />} />
           <Route path="/login" element={<Login setUser={setUser} />} />
           <Route path="/register" element={<Register />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password/:token" element={<ResetPassword />} />
           <Route path="/verify/:token" element={<Verify />} />
           <Route path="/orders" element={<Orders />} />
           <Route path="/first-access" element={<FirstAccess />} />

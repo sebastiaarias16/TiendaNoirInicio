@@ -13,3 +13,7 @@ global.IntersectionObserver =
     disconnect() {}
     takeRecords() { return []; }
   };
+
+if (typeof window !== 'undefined') {
+  window.scrollTo = jest.fn();
+}

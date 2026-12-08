@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import {
   getPaymentStatus,
   getPaymentStatusByReference,
   getPaymentStatusByTransactionId,
+  downloadInvoicePdf,
 } from '../api/api';
 import { useCart } from '../CartContext';
 import Footer from '../components/Footer';
@@ -19,11 +20,24 @@ import {
 } from 'react-icons/fi';
 import '../styles/checkout.css';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
 const WHATSAPP_PHONE = '573124252861';
 
 // Helper to validate 24-character hexadecimal MongoDB ObjectId
 const isMongoId = (val) => typeof val === 'string' && /^[0-9a-fA-F]{24}$/.test(val);
+
+// Helper to display an accurate human-readable payment method label
+const formatPaymentMethodLabel = (order) => {
+  if (!order) return 'Pago en línea';
+  const method = String(order.paymentMethod || '').toUpperCase();
+  const provider = String(order.paymentProvider || '').toUpperCase();
+
+  if (method === 'BREB') return 'Bre-B / Llave';
+  if (method === 'CASH_ON_DELIVERY' || method === 'CONTRA_ENTREGA') return 'Contra Entrega';
+  if (method === 'CARD') return provider === 'WOMPI' ? 'Tarjeta (Wompi)' : 'Tarjeta';
+  if (method === 'NEQUI') return provider === 'WOMPI' ? 'Nequi (Wompi)' : 'Nequi';
+  if (provider === 'WOMPI' && method) return `${order.paymentMethod} (Wompi)`;
+  return order.paymentMethod || 'Pago en línea';
+};
 
 const PaymentStatus = () => {
   const [searchParams] = useSearchParams();
@@ -40,6 +54,7 @@ const PaymentStatus = () => {
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoiceMessage, setInvoiceMessage] = useState('');
   const [pollCount, setPollCount] = useState(0);
+  const clearedOrdersRef = useRef(new Set());
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -113,22 +128,35 @@ const PaymentStatus = () => {
     }
   }, [order, pollCount, fetchStatus]);
 
-  // Clear cart only upon authoritative APPROVED / CONFIRMED status
+  // Clear cart once per authoritative APPROVED / CONFIRMED order
   // and strictly if this order matches the pending payment in sessionStorage
-  useEffect(() => {
-    if (order && (order.paymentStatus === 'APPROVED' || order.orderStatus === 'CONFIRMED')) {
-      const pendingOrderId = sessionStorage.getItem('noir_pending_payment_order');
-      const currentOrderId = order.orderId || order._id;
+  const currentOrderKey = order
+    ? String(order.orderId || order._id || order.paymentReference || '')
+    : '';
+  const isOrderAuthoritativelyApproved = Boolean(
+    order && (order.paymentStatus === 'APPROVED' || order.orderStatus === 'CONFIRMED')
+  );
 
-      if (
-        !pendingOrderId ||
-        (currentOrderId && String(pendingOrderId) === String(currentOrderId))
-      ) {
-        clearCart();
+  useEffect(() => {
+    if (!isOrderAuthoritativelyApproved || !currentOrderKey) return;
+    if (clearedOrdersRef.current.has(currentOrderKey)) return;
+
+    let pendingOrderId = null;
+    try {
+      pendingOrderId = sessionStorage.getItem('noir_pending_payment_order');
+    } catch (_) {}
+
+    if (
+      !pendingOrderId ||
+      String(pendingOrderId) === currentOrderKey
+    ) {
+      clearedOrdersRef.current.add(currentOrderKey);
+      clearCart();
+      try {
         sessionStorage.removeItem('noir_pending_payment_order');
-      }
+      } catch (_) {}
     }
-  }, [order, clearCart]);
+  }, [isOrderAuthoritativelyApproved, currentOrderKey, clearCart]);
 
   const handleDownloadInvoice = async () => {
     if (!order) return;
@@ -136,17 +164,11 @@ const PaymentStatus = () => {
     setInvoiceMessage('');
     try {
       const targetId = order.orderId || order._id;
-      const res = await fetch(`${API_URL}/api/invoice/generate-invoice/${targetId}`);
-      const data = await res.json();
-      if (data.pdfPath) {
-        setInvoiceMessage('Factura generada.');
-        window.open(`${API_URL}${data.pdfPath}`, '_blank');
-      } else {
-        setInvoiceMessage('Factura en trámite.');
-      }
+      await downloadInvoicePdf(targetId);
+      setInvoiceMessage('Factura generada y descargada.');
     } catch (err) {
       console.error('Error generando factura:', err);
-      setInvoiceMessage('No se pudo generar la factura en este momento.');
+      setInvoiceMessage(err.message || 'No se pudo generar la factura en este momento.');
     } finally {
       setInvoiceLoading(false);
     }
@@ -154,7 +176,9 @@ const PaymentStatus = () => {
 
   const buildWhatsAppUrl = () => {
     if (!order) return `https://wa.me/${WHATSAPP_PHONE}`;
-    const orderNum = order.orderNumber || order.orderId?.slice(-6).toUpperCase() || 'NOIR';
+    const orderNum =
+      order.orderNumber ||
+      (order.orderId ? String(order.orderId).slice(-6).toUpperCase() : 'NOIR');
     const isApproved = order.paymentStatus === 'APPROVED';
 
     let msg = `*NOIR APPAREL — ESTADO DE PAGO %23${encodeURIComponent(orderNum)}*%0A%0A`;
@@ -243,7 +267,7 @@ const PaymentStatus = () => {
               </div>
               <div className="summary-row">
                 <span>Método de Pago:</span>
-                <strong>{order.paymentMethod} (Wompi)</strong>
+                <strong>{formatPaymentMethodLabel(order)}</strong>
               </div>
               {order.paymentReference && (
                 <div className="summary-row">
@@ -428,7 +452,7 @@ const PaymentStatus = () => {
             </div>
             <div className="summary-row">
               <span>Método:</span>
-              <strong>{order.paymentMethod}</strong>
+              <strong>{formatPaymentMethodLabel(order)}</strong>
             </div>
             <div className="summary-row">
               <span>Estado Actual:</span>

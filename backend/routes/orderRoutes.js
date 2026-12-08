@@ -6,22 +6,31 @@ const User = require('../models/User');
 const Counter = require('../models/Counter');
 const { reserveStock } = require('../services/stockService');
 const mongoose = require('mongoose');
-const path = require('path');
-const fs = require('fs');
-
-const generateInvoicePDF = require('../utils/generateInvoicePDF');
-const sendInvoiceEmail = require('../utils/sendInvoiceEmail');
+const crypto = require('crypto');
+const {
+  URL_TOKEN_FORBIDDEN_MESSAGE,
+  hasUrlTokenParam,
+  extractAuthContext,
+  authorizeOrderAccess,
+  authorizeUserOrdersAccess,
+} = require('../utils/orderAuthorization');
 
 /**
  * 📌 POST /api/orders
  * Authoritative order creation with server-side price recalculation,
  * stock verification, atomic conditional stock decrement with rollback,
  * and Bogotá delivery policy enforcement.
+ * Supports both Authenticated (strict JWT-bound userId) and Guest Checkouts.
  */
 router.post('/', async (req, res) => {
   try {
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
+    // Extraer únicamente campos permitidos (nunca aceptar guestToken, guestTokenHash, total ni isGuest del cliente)
     const {
-      userId,
+      userId: bodyUserId,
       products,
       paymentMethod = 'contra_entrega',
       city = 'Bogotá',
@@ -31,14 +40,54 @@ router.post('/', async (req, res) => {
       shippingAddress,
     } = req.body;
 
-    // 1. Validate customer & userId
-    if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ error: 'Identificador de usuario inválido o ausente.' });
+    // 1. Validate customer & authentication (Strict JWT for registered users vs Guest)
+    let user = null;
+    let isGuest = true;
+    let guestToken = null;
+
+    const auth = await extractAuthContext(req);
+    if (auth.hasAuthHeader) {
+      if (!auth.authenticated) {
+        return res.status(401).json({ error: auth.error || 'Token de sesión inválido o expirado.' });
+      }
+
+      if (bodyUserId !== undefined && bodyUserId !== null && String(bodyUserId).trim() !== '') {
+        if (String(bodyUserId).trim() !== String(auth.userId)) {
+          return res.status(403).json({
+            error: 'No autorizado: el usuario especificado no coincide con la sesión autenticada.',
+          });
+        }
+      }
+
+      user = await User.findById(auth.userId);
+      if (!user) {
+        return res.status(401).json({ error: 'Usuario autenticado no encontrado.' });
+      }
+      isGuest = false;
+    } else if (bodyUserId !== undefined && bodyUserId !== null && String(bodyUserId).trim() !== '') {
+      // Bloquear suplantación de usuario registrado mediante userId en body sin JWT
+      return res.status(401).json({
+        error: 'Se requiere autenticación JWT válida para crear pedidos como usuario registrado.',
+      });
     }
 
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ error: 'Usuario no encontrado en la base de datos.' });
+    if (isGuest) {
+      if (!customerName || !customerEmail || !phone || !shippingAddress) {
+        return res.status(400).json({
+          error: 'Para realizar el pedido como invitado, nombre completo, correo electrónico, teléfono y dirección son obligatorios.',
+        });
+      }
+
+      if (!/\S+@\S+\.\S+/.test(customerEmail)) {
+        return res.status(400).json({ error: 'Correo electrónico de contacto inválido.' });
+      }
+
+      if (String(phone).replace(/\D/g, '').length < 7) {
+        return res.status(400).json({ error: 'El número de teléfono debe contener al menos 7 dígitos.' });
+      }
+
+      // Generate cryptographically random high-entropy guest tracking token (32 bytes = 256 bits) exclusively on backend
+      guestToken = crypto.randomBytes(32).toString('hex');
     }
 
     // 2. Validate products array
@@ -91,7 +140,6 @@ router.post('/', async (req, res) => {
       });
     }
 
-    // 4. Delivery validation
     // 4. Delivery validation and payment method normalization
     const shippingCost = 0; // Envíos en Bogotá coordinados directamente
     const serverTotal = serverSubtotal + shippingCost;
@@ -125,6 +173,14 @@ router.post('/', async (req, res) => {
       orderInitialStatus = 'CONFIRMED';
       paymentInitialStatus = 'PENDING';
       paymentExpiresAt = null;
+
+      // Contra Entrega exclusive to Bogotá D.C.
+      const isBogota = /bogot[aá]/i.test(city || '');
+      if (!isBogota) {
+        return res.status(400).json({
+          error: 'El método de pago contra entrega está habilitado únicamente para entregas en Bogotá D.C.',
+        });
+      }
     }
 
     // 5. Atomic conditional stock decrement with rollback on conflict
@@ -145,13 +201,24 @@ router.post('/', async (req, res) => {
     const orderNumber = `NOIR-${currentYear}-${String(counter.seq).padStart(6, '0')}`;
 
     // 7. Persist order with authoritative data
+    const finalCustomerName = (customerName || user?.name || 'Cliente NOIR').trim();
+    const finalCustomerEmail = (customerEmail || user?.email || '').trim();
+    const finalPhone = (phone || user?.phone || '').trim();
+    const finalAddress = (shippingAddress || user?.address || 'Bogotá D.C.').trim();
+
+    const guestTokenHash = guestToken
+      ? crypto.createHash('sha256').update(guestToken).digest('hex')
+      : null;
+
     const newOrder = new Order({
       orderNumber,
-      userId: user._id,
-      customerName: (customerName || user.name).trim(),
-      customerEmail: (customerEmail || user.email).trim(),
-      phone: (phone || user.phone || '').trim(),
-      shippingAddress: (shippingAddress || user.address || 'Bogotá D.C.').trim(),
+      userId: user ? user._id : null,
+      isGuest,
+      guestTokenHash,
+      customerName: finalCustomerName,
+      customerEmail: finalCustomerEmail,
+      phone: finalPhone,
+      shippingAddress: finalAddress,
       city: city || 'Bogotá',
       products: authoritativeProducts,
       subtotal: serverSubtotal,
@@ -174,18 +241,31 @@ router.post('/', async (req, res) => {
           oldStatus: null,
           newStatus: paymentInitialStatus,
           timestamp: new Date(),
-          details: { method: normalizedMethod, total: serverTotal },
+          details: { method: normalizedMethod, total: serverTotal, isGuest },
         },
       ],
     });
 
     await newOrder.save();
 
-    console.log(`✅ Orden ${orderNumber} (${newOrder._id}) creada exitosamente. Total autoritativo: $${serverTotal} COP`);
-    return res.status(201).json({
-      message: '✅ Orden creada exitosamente',
-      order: newOrder,
-    });
+    console.log(`✅ Orden ${orderNumber} (${newOrder._id}) creada exitosamente (${isGuest ? 'Invitado' : 'Usuario'}). Total: $${serverTotal} COP`);
+
+    // Sanitización estricta: Excluir hashes, credenciales y campos internos
+    const orderData = newOrder.toObject ? newOrder.toObject() : { ...newOrder };
+    delete orderData.guestTokenHash;
+    delete orderData.guestToken;
+
+    const responsePayload = {
+      message: 'Orden creada exitosamente.',
+      order: orderData,
+    };
+
+    // Entregar guestToken crudo ÚNICAMENTE para órdenes de invitado y ÚNICAMENTE en la creación
+    if (isGuest && guestToken) {
+      responsePayload.guestToken = guestToken;
+    }
+
+    return res.status(201).json(responsePayload);
   } catch (error) {
     console.error('❌ Error en creación de orden:', error.message);
     return res.status(500).json({ error: 'Error interno del servidor al procesar la orden.' });
@@ -195,10 +275,16 @@ router.post('/', async (req, res) => {
 /**
  * 📌 GET /api/orders/user/:userId
  * Retrieves orders for a specific authenticated user.
+ * Enforces JWT authentication and strict ownership (owner or admin only).
  */
 router.get('/user/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
+    const authResult = await authorizeUserOrdersAccess(req, userId);
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
+
     if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
       return res.status(400).json({ error: 'Falta o es inválido el ID del usuario.' });
     }
@@ -212,7 +298,7 @@ router.get('/user/:userId', async (req, res) => {
 
     const formattedOrders = orders.map((order) => ({
       _id: order._id,
-      orderNumber: order.orderNumber || `NOIR-${order._id.slice(-6).toUpperCase()}`,
+      orderNumber: order.orderNumber || `NOIR-${String(order._id).slice(-6).toUpperCase()}`,
       createdAt: order.createdAt,
       total: order.total,
       subtotal: order.subtotal || order.total,
@@ -244,9 +330,17 @@ router.get('/user/:userId', async (req, res) => {
 /**
  * 📌 GET /api/orders/:id
  * Retrieves a single order by ID for details or invoice generation.
+ * Enforces strict authorization:
+ * - Guest orders require valid X-Guest-Token header (never URL query param).
+ * - Registered user orders require valid Bearer JWT matching order.userId (or admin).
  */
 router.get('/:id', async (req, res) => {
   try {
+    // 1. RECHAZO ABSOLUTO: Si req.query contiene la propiedad 'token', rechazar de inmediato
+    if (hasUrlTokenParam(req)) {
+      return res.status(400).json({ error: URL_TOKEN_FORBIDDEN_MESSAGE });
+    }
+
     const { id } = req.params;
     if (!id || !mongoose.Types.ObjectId.isValid(id)) {
       return res.status(404).json({ error: 'Orden no encontrada.' });
@@ -257,7 +351,19 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Orden no encontrada.' });
     }
 
-    res.json(order);
+    // 2. Autorización unificada: X-Guest-Token para invitados, JWT + propiedad para registrados (o admin)
+    const authResult = await authorizeOrderAccess(req, order);
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
+
+    // 3. Sanitización estricta: No exponer hashes ni tokens legados en consultas posteriores
+    const sanitizedOrder = order.toObject ? order.toObject() : { ...order };
+    delete sanitizedOrder.guestTokenHash;
+    delete sanitizedOrder.guestToken;
+    delete sanitizedOrder.__v;
+
+    res.json(sanitizedOrder);
   } catch (err) {
     console.error('❌ Error al obtener orden por ID:', err.message);
     res.status(500).json({ error: 'Error al consultar la orden.' });

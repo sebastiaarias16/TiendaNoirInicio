@@ -2,9 +2,8 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
+import { buildApiUrl } from '../config/apiConfig';
 import '../styles/verify.css';
-
-const API_URL = process.env.REACT_APP_BACKEND_URL;
 
 const Verify = () => {
     const { token } = useParams();
@@ -12,13 +11,25 @@ const Verify = () => {
     const [success, setSuccess] = useState(false);
 
     useEffect(() => {
+        if (!token || token === 'undefined') {
+            setMessage('Token de verificación no proporcionado.');
+            setSuccess(false);
+            return;
+        }
+
         const verifyAccount = async () => {
             try {
-                const res = await axios.get(`${API_URL}/api/auth/verify/${token}`);
+                const url = buildApiUrl(`/auth/verify/${encodeURIComponent(token)}`);
+                const res = await axios.get(url);
                 setMessage(res.data.message || 'Cuenta verificada exitosamente.');
                 setSuccess(true);
             } catch (error) {
-                setMessage(error.response?.data?.error || 'Error al verificar el correo.');
+                const errMsg =
+                    error.response?.data?.error ||
+                    (error.message && error.message.includes('NOIR Config')
+                        ? 'Error de configuración de conexión al servidor.'
+                        : 'Error al verificar el correo.');
+                setMessage(errMsg);
                 setSuccess(false);
             }
         };

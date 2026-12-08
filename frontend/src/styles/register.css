@@ -11,7 +11,7 @@
 }
 
 .register-wrapper {
-  height: 100vh;
+  min-height: 100vh;
   width: 100%;
   background-color: var(--noir-bg-primary, #080808);
   display: flex;
@@ -19,7 +19,8 @@
   align-items: center;
   position: relative;
   animation: fadeIn 1s ease forwards;
-  padding-top: calc(var(--header-height, 72px) + var(--announcement-height, 36px));
+  padding: calc(var(--header-height, 72px) + var(--announcement-height, 36px) + 2rem) 1rem 3rem 1rem;
+  box-sizing: border-box;
 }
 
 .register-wrapper::before {
@@ -29,7 +30,7 @@
 .register-container {
   z-index: 2;
   width: 100%;
-  max-width: 420px;
+  max-width: 460px;
   padding: 2.5rem 2rem;
   background: var(--noir-surface-secondary, #121212);
   border: 1px solid rgba(197, 168, 128, 0.15);
@@ -41,13 +42,51 @@
 
 .register-form h2 {
   font-family: var(--font-display, 'Syne', sans-serif);
-  font-size: 1.75rem;
+  font-size: 1.5rem;
   font-weight: 700;
   text-align: center;
-  margin-bottom: 2rem;
+  margin-bottom: 0.8rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--noir-text-primary, #F5F5F7);
+}
+
+.account-scope-note {
+  font-size: 0.8rem;
+  color: var(--noir-text-secondary, #a0a0a0);
+  line-height: 1.45;
+  text-align: center;
+  margin: 0 0 1.25rem 0;
+}
+
+.account-vs-vip-banner {
+  background: rgba(197, 168, 128, 0.05);
+  border: 1px solid rgba(197, 168, 128, 0.2);
+  padding: 10px 12px;
+  margin-bottom: 1.25rem;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--noir-text-muted, #8a8a8a);
+}
+
+.account-vs-vip-banner p {
+  margin: 4px 0 0 0;
+}
+
+.account-vs-vip-banner a {
+  color: var(--noir-accent-champagne, #c5a059);
+  text-decoration: underline;
+  font-weight: 600;
+}
+
+.vip-distinct-badge {
+  font-family: var(--font-display, 'Syne', sans-serif);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--noir-accent-champagne, #c5a059);
+  display: block;
 }
 
 .register-form input {
@@ -118,7 +157,7 @@
     padding: 1.5rem;
   }
   .register-form h2 {
-    font-size: 1.5rem;
+    font-size: 1.35rem;
   }
   .register-form input,
   .register-form button {
@@ -133,7 +172,7 @@
     padding-top: calc(var(--header-height, 72px) + var(--announcement-height, 36px) + 1rem);
   }
   .register-form h2 {
-    font-size: 1.3rem;
+    font-size: 1.2rem;
   }
   .login-link {
     font-size: 0.85rem;

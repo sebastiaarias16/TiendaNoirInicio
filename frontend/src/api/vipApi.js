@@ -1,6 +1,5 @@
 import axios from 'axios';
-
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
+import { buildApiUrl } from '../config/apiConfig';
 
 /**
  * Registra o actualiza un prospecto en la lista VIP de NOIR FIRST ACCESS.
@@ -9,7 +8,7 @@ const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
  */
 export const registerVipLead = async (leadData) => {
   try {
-    const response = await axios.post(`${API_URL}/api/vip/register`, leadData);
+    const response = await axios.post(buildApiUrl('/vip/register'), leadData);
     return response.data;
   } catch (error) {
     const message =
@@ -28,7 +27,7 @@ export const registerVipLead = async (leadData) => {
  */
 export const fetchVipLeads = async (token, filters = {}) => {
   try {
-    const response = await axios.get(`${API_URL}/api/vip/leads`, {
+    const response = await axios.get(buildApiUrl('/vip/leads'), {
       headers: {
         Authorization: `Bearer ${token}`,
       },
@@ -55,7 +54,7 @@ export const fetchVipLeads = async (token, filters = {}) => {
 export const updateVipLeadStatus = async (token, id, status, note = '') => {
   try {
     const response = await axios.patch(
-      `${API_URL}/api/vip/leads/${id}/status`,
+      buildApiUrl(`/vip/leads/${id}/status`),
       { status, note },
       {
         headers: {
@@ -80,7 +79,7 @@ export const updateVipLeadStatus = async (token, id, status, note = '') => {
  */
 export const exportVipLeadsCsv = async (token, filters = {}) => {
   try {
-    const response = await axios.get(`${API_URL}/api/vip/leads/export/csv`, {
+    const response = await axios.get(buildApiUrl('/vip/leads/export/csv'), {
       headers: {
         Authorization: `Bearer ${token}`,
       },
@@ -115,7 +114,7 @@ export const exportVipLeadsCsv = async (token, filters = {}) => {
  */
 export const fetchVipLeadAuditTrail = async (token, id) => {
   try {
-    const response = await axios.get(`${API_URL}/api/vip/leads/${id}/audit-trail`, {
+    const response = await axios.get(buildApiUrl(`/vip/leads/${id}/audit-trail`), {
       headers: {
         Authorization: `Bearer ${token}`,
       },
@@ -136,7 +135,7 @@ export const fetchVipLeadAuditTrail = async (token, id) => {
  */
 export const fetchLegalVersions = async () => {
   try {
-    const response = await axios.get(`${API_URL}/api/vip/legal-versions`);
+    const response = await axios.get(buildApiUrl('/vip/legal-versions'));
     return response.data;
   } catch (error) {
     const message =
@@ -154,7 +153,7 @@ export const fetchLegalVersions = async () => {
  */
 export const revokeMarketingConsent = async (phone) => {
   try {
-    const response = await axios.post(`${API_URL}/api/vip/consent/revoke-marketing`, {
+    const response = await axios.post(buildApiUrl('/vip/consent/revoke-marketing'), {
       phone,
     });
     return response.data;
@@ -177,7 +176,7 @@ export const revokeMarketingConsent = async (phone) => {
 export const submitSuppressionRequest = async (token, id, reason = '') => {
   try {
     const response = await axios.post(
-      `${API_URL}/api/vip/leads/${id}/suppression-request`,
+      buildApiUrl(`/vip/leads/${id}/suppression-request`),
       { reason },
       {
         headers: {

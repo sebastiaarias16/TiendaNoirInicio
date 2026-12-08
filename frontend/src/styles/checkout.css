@@ -396,24 +396,25 @@
 .checkout-qty-btn {
   background: none;
   border: none;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--noir-text-secondary, #A1A1A1);
+  color: var(--noir-text-primary, #F5F5F7);
   cursor: pointer;
   padding: 0;
   transition: background-color var(--transition-fast, 150ms ease), color var(--transition-fast, 150ms ease);
 }
 
 .checkout-qty-btn:hover:not(:disabled) {
-  color: #FFFFFF;
-  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--noir-accent-champagne, #c5a059);
+  background-color: rgba(197, 168, 128, 0.12);
 }
 
 .checkout-qty-btn:disabled {
-  opacity: 0.3;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -543,6 +544,37 @@
   margin-bottom: 2rem;
 }
 
+.checkout-auth-gate.container-editorial,
+.checkout-empty-screen.container-editorial {
+  padding: 4rem 2rem;
+  margin-bottom: 2rem;
+}
+
+.checkout-empty-screen .noir-btn-primary,
+.gate-actions .noir-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px 28px;
+  background-color: var(--noir-text-primary, #F5F5F7);
+  color: #080808;
+  border: 1px solid var(--noir-text-primary, #F5F5F7);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-decoration: none;
+  transition: all 0.2s ease;
+}
+
+.checkout-empty-screen .noir-btn-primary:hover,
+.gate-actions .noir-btn-primary:hover {
+  background-color: var(--noir-accent-champagne, #C5A880);
+  border-color: var(--noir-accent-champagne, #C5A880);
+  color: #080808;
+}
+
 .gate-actions {
   display: flex;
   gap: 1rem;
@@ -652,6 +684,36 @@
   gap: 12px;
   flex-wrap: wrap;
   justify-content: center;
+  align-items: stretch;
+  width: 100%;
+  max-width: 440px;
+}
+
+.success-secondary-actions .noir-btn-secondary,
+.gate-actions .noir-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 13px 20px;
+  min-height: 46px;
+  background-color: transparent;
+  color: var(--noir-text-primary, #F5F5F7);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.success-secondary-actions .noir-btn-secondary:hover:not(:disabled),
+.gate-actions .noir-btn-secondary:hover:not(:disabled) {
+  border-color: var(--noir-accent-champagne, #C5A880);
+  color: var(--noir-accent-champagne, #C5A880);
+  background-color: rgba(197, 168, 128, 0.08);
 }
 
 .invoice-status-note {

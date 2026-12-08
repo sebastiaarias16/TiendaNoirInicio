@@ -133,10 +133,25 @@
 }
 
 .feedback-btn-continue {
-  font-size: 0.72rem;
-  padding: 9px;
+  background-color: transparent;
+  border: 1px solid var(--noir-border-subtle, rgba(255, 255, 255, 0.15));
+  color: var(--noir-text-secondary, #a0a0a0);
+  font-family: var(--font-body);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: var(--tracking-wider, 0.12em);
+  text-transform: uppercase;
+  padding: 11px;
   text-align: center;
   width: 100%;
+  cursor: pointer;
+  transition: all var(--transition-fast, 0.2s ease);
+}
+
+.feedback-btn-continue:hover {
+  background-color: rgba(197, 168, 128, 0.08);
+  border-color: var(--noir-accent-champagne, #c5a059);
+  color: var(--noir-accent-champagne, #c5a059);
 }
 
 .feedback-btn-checkout {

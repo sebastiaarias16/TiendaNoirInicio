@@ -12,6 +12,7 @@ const CartDrawer = () => {
     closeCartDrawer,
     incrementQuantity,
     decrementQuantity,
+    updateCartItemVariant,
     removeFromCart,
     subtotal,
     itemCount,
@@ -31,7 +32,6 @@ const CartDrawer = () => {
     if (isCartDrawerOpen) {
       window.addEventListener('keydown', handleKeyDown);
       document.body.style.overflow = 'hidden';
-      // Auto-focus close button for accessibility
       setTimeout(() => {
         if (closeBtnRef.current) closeBtnRef.current.focus();
       }, 50);
@@ -127,12 +127,60 @@ const CartDrawer = () => {
                         </button>
                       </div>
 
-                      {/* Variant Specs */}
-                      <p className="item-variant-specs">
-                        <span>Talla: <strong>{item.selectedSize || 'M'}</strong></span>
-                        <span className="spec-dot">&bull;</span>
-                        <span>Color: <strong>{item.selectedColor || 'Negro'}</strong></span>
-                      </p>
+                      {/* Interactive Variant Selectors: Talla & Color */}
+                      <div className="drawer-variant-row">
+                        {Array.isArray(item.tallas) && item.tallas.length > 1 ? (
+                          <div className="drawer-variant-field">
+                            <label htmlFor={`size-${itemKey}`} className="drawer-variant-label">
+                              Talla:
+                            </label>
+                            <select
+                              id={`size-${itemKey}`}
+                              className="drawer-variant-select"
+                              value={item.selectedSize}
+                              onChange={(e) => updateCartItemVariant(itemKey, e.target.value, item.selectedColor)}
+                              aria-label={`Cambiar talla de ${item.nombre}`}
+                            >
+                              {item.tallas.map((t) => (
+                                <option key={t} value={t}>
+                                  {t}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <span className="drawer-variant-static">
+                            Talla: <strong>{item.selectedSize || 'M'}</strong>
+                          </span>
+                        )}
+
+                        <span className="spec-dot" aria-hidden="true">&bull;</span>
+
+                        {Array.isArray(item.colores) && item.colores.length > 1 ? (
+                          <div className="drawer-variant-field">
+                            <label htmlFor={`color-${itemKey}`} className="drawer-variant-label">
+                              Color:
+                            </label>
+                            <select
+                              id={`color-${itemKey}`}
+                              className="drawer-variant-select"
+                              value={item.selectedColor}
+                              onChange={(e) => updateCartItemVariant(itemKey, item.selectedSize, e.target.value)}
+                              aria-label={`Cambiar color de ${item.nombre}`}
+                            >
+                              {item.colores.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <span className="drawer-variant-static">
+                            Color: <strong>{item.selectedColor || 'Negro'}</strong>
+                          </span>
+                        )}
+                      </div>
 
                       {/* Quantity & Subtotal Row */}
                       <div className="item-actions-row">
@@ -200,10 +248,10 @@ const CartDrawer = () => {
               </Link>
               <button
                 type="button"
-                className="btn-text drawer-continue-btn"
+                className="drawer-continue-btn"
                 onClick={closeCartDrawer}
               >
-                Seguir Comprando
+                SEGUIR COMPRANDO
               </button>
             </div>
           </div>

@@ -18,14 +18,15 @@
 .detail-breadcrumb {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
   gap: 8px;
   font-size: 0.72rem;
   letter-spacing: var(--tracking-wider);
   text-transform: uppercase;
   color: var(--noir-text-muted);
   margin-bottom: var(--space-xl);
-  overflow-x: auto;
-  white-space: nowrap;
+  max-width: 100%;
 }
 
 .detail-breadcrumb a {
@@ -403,22 +404,25 @@
 .qty-btn {
   background: none;
   border: none;
-  color: var(--noir-text-secondary);
+  padding: 0;
+  color: var(--noir-text-primary, #f5f5f7);
   width: 44px;
+  min-width: 44px;
   height: 100%;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: color var(--transition-fast);
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .qty-btn:hover:not(:disabled) {
-  color: var(--noir-text-primary);
+  color: var(--noir-accent-champagne);
+  background-color: rgba(197, 168, 128, 0.12);
 }
 
 .qty-btn:disabled {
-  opacity: 0.3;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 

@@ -69,8 +69,9 @@ const corsOptions = {
     return callback(corsError);
   },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  credentials: false, // NOIR utiliza exclusivamente Bearer JWT en cabeceras; no requiere cookies cross-origin
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Guest-Token'],
+  exposedHeaders: ['Content-Disposition'],
+  credentials: false, // NOIR utiliza exclusivamente Bearer JWT y X-Guest-Token en cabeceras; no requiere cookies cross-origin
   optionsSuccessStatus: 204,
 };
 
@@ -87,8 +88,13 @@ app.use('/api/orders', orderRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/vip', vipRoutes);
 
-// Servir facturas generadas
-app.use('/invoices', express.static(path.join(__dirname, 'invoices')));
+// Bloqueo explícito de acceso público directo al directorio de facturas PDF
+// Las facturas se entregan exclusivamente mediante GET /api/invoice/download/:orderId autenticado
+app.use('/invoices', (req, res) => {
+  return res.status(404).json({
+    error: 'Acceso directo a facturas deshabilitado. Utilice el endpoint autenticado de descarga.',
+  });
+});
 
 // Servir imágenes u otros archivos subidos
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));

@@ -11,7 +11,18 @@ const OrderSchema = new mongoose.Schema(
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      required: false,
+      default: null,
+      index: true,
+    },
+    isGuest: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    guestTokenHash: {
+      type: String,
+      sparse: true,
       index: true,
     },
     customerName: { type: String, trim: true },
@@ -139,8 +150,24 @@ const OrderSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
-    toJSON: { virtuals: true },
-    toObject: { virtuals: true },
+    toJSON: {
+      virtuals: true,
+      transform: function (doc, ret) {
+        delete ret.guestTokenHash;
+        delete ret.guestToken;
+        delete ret.__v;
+        return ret;
+      },
+    },
+    toObject: {
+      virtuals: true,
+      transform: function (doc, ret) {
+        delete ret.guestTokenHash;
+        delete ret.guestToken;
+        delete ret.__v;
+        return ret;
+      },
+    },
   }
 );
 

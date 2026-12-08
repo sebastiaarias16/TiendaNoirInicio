@@ -3,7 +3,7 @@
  * Centralized, data-driven utilities for gender detection, currency, images, and category normalization.
  */
 
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
+import { buildAssetUrl } from '../config/apiConfig';
 
 /**
  * Detects product gender ('men', 'women', or 'unisex') from authentic product data.
@@ -58,7 +58,7 @@ export const formatCOP = (price) => {
 };
 
 /**
- * Resolves product image source safely with authentic server upload and local fallbacks.
+ * Resolves single primary product image source safely with authentic server upload and local fallbacks.
  */
 export const getImageSrc = (product) => {
   if (!product) return '/Img/foto.png';
@@ -68,11 +68,66 @@ export const getImageSrc = (product) => {
 
   if (!imgRef) return '/Img/foto.png';
   if (imgRef.startsWith('http://') || imgRef.startsWith('https://')) return imgRef;
-  if (imgRef.startsWith('/uploads/')) return `${API_URL}${imgRef}`;
-  if (imgRef.startsWith('uploads/')) return `${API_URL}/${imgRef}`;
-  if (imgRef.startsWith('productos/')) return `${API_URL}/uploads/${imgRef}`;
+  if (imgRef.startsWith('/uploads/')) return buildAssetUrl(imgRef);
+  if (imgRef.startsWith('uploads/')) return buildAssetUrl(imgRef);
+  if (imgRef.startsWith('productos/')) return buildAssetUrl(`uploads/${imgRef}`);
   if (imgRef.startsWith('/')) return imgRef;
-  return `${API_URL}/uploads/${imgRef}`;
+  return buildAssetUrl(`uploads/${imgRef}`);
+};
+
+/**
+ * Resolves all product image sources safely with authentic server upload and local fallbacks.
+ */
+export const getProductImages = (product) => {
+  if (!product) return ['/Img/foto.png'];
+  const rawList = Array.isArray(product.imagen)
+    ? product.imagen
+    : product.imagen
+    ? [product.imagen]
+    : Array.isArray(product.imagenes)
+    ? product.imagenes
+    : product.imagenes
+    ? [product.imagenes]
+    : [];
+
+  if (rawList.length === 0) return ['/Img/foto.png'];
+
+  const normalized = rawList.map((imgRef) => {
+    if (!imgRef) return '/Img/foto.png';
+    if (imgRef.startsWith('http://') || imgRef.startsWith('https://')) return imgRef;
+    if (imgRef.startsWith('/uploads/')) return buildAssetUrl(imgRef);
+    if (imgRef.startsWith('uploads/')) return buildAssetUrl(imgRef);
+    if (imgRef.startsWith('productos/')) return buildAssetUrl(`uploads/${imgRef}`);
+    if (imgRef.startsWith('/')) return imgRef;
+    return buildAssetUrl(`uploads/${imgRef}`);
+  });
+
+  return normalized.length > 0 ? normalized : ['/Img/foto.png'];
+};
+
+/**
+ * Evaluates the commercial status of a product:
+ * 'coming_soon' | 'preorder' | 'out_of_stock' | 'low_stock' | 'available'
+ */
+export const getProductStatus = (product) => {
+  if (!product) return { status: 'out_of_stock', label: 'AGOTADO', canBuy: false };
+  const price = Number(product.precio) || 0;
+  const stock = typeof product.stock === 'number' ? product.stock : 0;
+  const estado = (product.estado || '').toLowerCase().trim();
+
+  if (product.preorden || estado === 'preorden') {
+    return { status: 'preorder', label: 'PREORDEN', canBuy: false };
+  }
+  if (price === 0 || estado === 'proximamente') {
+    return { status: 'coming_soon', label: 'PRÓXIMAMENTE', canBuy: false };
+  }
+  if (stock <= 0) {
+    return { status: 'out_of_stock', label: 'AGOTADO', canBuy: false };
+  }
+  if (stock <= 3) {
+    return { status: 'low_stock', label: 'ÚLTIMAS UNIDADES', canBuy: true, stock };
+  }
+  return { status: 'available', label: 'DISPONIBLE', canBuy: true, stock };
 };
 
 /**
@@ -95,4 +150,3 @@ export const getCartItemKey = (product, selectedSize, selectedColor) => {
   const color = (selectedColor || product?.selectedColor || product?.color || 'STD').toString().trim().toUpperCase();
   return `${id}_${size}_${color}`;
 };
-

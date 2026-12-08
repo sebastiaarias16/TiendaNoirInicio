@@ -1,21 +1,20 @@
-import { useEffect, useState} from 'react';
+import { useEffect, useState, useMemo } from 'react';
 /*import axios from 'axios';*/
 /*import { CartContext } from '../CartContext';*/
+import { buildAssetUrl } from '../config/apiConfig';
 import '../styles/featuredCarousel.css';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL;
-
 const FeaturedCategories = () => {
-  const categories = [
+  const categories = useMemo(() => [
     {
       title: "Mujer",
-      image: `${API_URL}/uploads/marketing/IMGMUJER.jpg`,
+      image: buildAssetUrl('/uploads/marketing/IMGMUJER.jpg'),
     },
     {
       title: "Hombre",
-      image: `${API_URL}/uploads/marketing/IMGHOMBRE.jpg`,
+      image: buildAssetUrl('/uploads/marketing/IMGHOMBRE.jpg'),
     },
-  ];
+  ], []);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isMobile, setIsMobile] = useState(false);

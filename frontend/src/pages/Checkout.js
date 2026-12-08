@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { CartContext } from '../CartContext';
-import { createOrder, createWompiPayment, submitBrebProof } from '../api/api';
+import { createOrder, createWompiPayment, submitBrebProof, downloadInvoicePdf } from '../api/api';
 import { getUser } from '../api/auth';
 import Footer from '../components/Footer';
 import { formatCOP, getImageSrc } from '../utils/productUtils';
@@ -25,7 +25,6 @@ import {
 } from 'react-icons/fi';
 import '../styles/checkout.css';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
 const WHATSAPP_PHONE = '573124252861';
 const NOIR_BREB_LLAVE_EMAIL = 'contacto@tiendanoir.com';
 const NOIR_BREB_LLAVE_PHONE = '3124252861';
@@ -63,6 +62,8 @@ const Checkout = () => {
   const [brebOrder, setBrebOrder] = useState(null);
   const [brebReferenceInput, setBrebReferenceInput] = useState('');
   const [brebSubmitting, setBrebSubmitting] = useState(false);
+  const [brebError, setBrebError] = useState('');
+  const brebSubmittingRef = useRef(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoiceMessage, setInvoiceMessage] = useState('');
@@ -143,7 +144,7 @@ const Checkout = () => {
 
   // Generate WhatsApp pre-filled text for Cash on Delivery
   const buildWhatsAppUrl = (order) => {
-    const orderNum = order.orderNumber || order._id.slice(-6).toUpperCase();
+    const orderNum = order.orderNumber || String(order._id || '').slice(-6).toUpperCase();
     const isApproved = order.paymentStatus === 'APPROVED';
 
     let msg = `*NOIR APPAREL — PEDIDO %23${encodeURIComponent(orderNum)}*%0A%0A`;
@@ -174,10 +175,7 @@ const Checkout = () => {
     e.preventDefault();
     setServerError('');
 
-    if (!user) {
-      setServerError('Debes iniciar sesión para procesar tu orden.');
-      return;
-    }
+
 
     if (cartItems.length === 0) {
       setServerError('El carrito está vacío. Agrega prendas antes de continuar.');
@@ -192,7 +190,7 @@ const Checkout = () => {
     setIsSubmitting(true);
 
     const orderPayload = {
-      userId: user._id,
+      userId: user ? user._id : null,
       customerName: formData.name,
       customerEmail: formData.email,
       phone: formData.phone,
@@ -213,6 +211,13 @@ const Checkout = () => {
       // 1. Authoritative order creation in backend with atomic stock reservation
       const response = await createOrder(orderPayload);
       const savedOrder = response.order;
+      const returnedGuestToken = response.guestToken || savedOrder.guestToken;
+      if (returnedGuestToken) {
+        savedOrder.guestToken = returnedGuestToken;
+        try {
+          sessionStorage.setItem('noir_guest_token', returnedGuestToken);
+        } catch (_) {}
+      }
 
       // -----------------------------------------------------------------
       // A. WOMPI CARD OR NEQUI FLOW
@@ -221,7 +226,7 @@ const Checkout = () => {
         try {
           const wompiData = await createWompiPayment({
             orderId: savedOrder._id,
-            userId: user._id,
+            guestToken: returnedGuestToken || '',
           });
 
           // Validar que existan todos los campos obligatorios
@@ -351,23 +356,37 @@ const Checkout = () => {
     }
   };
 
-  // Submit proof for Bre-B
+  // Submit proof for Bre-B (reference required by backend contract, prevents double submit)
   const handleConfirmBrebPayment = async (e) => {
     e.preventDefault();
-    if (!brebOrder) return;
+    if (!brebOrder || brebSubmitting || brebSubmittingRef.current) return;
 
+    const cleanRef = brebReferenceInput.trim();
+    if (!cleanRef) {
+      setBrebError('El número de aprobación o referencia del comprobante Bre-B es obligatorio.');
+      return;
+    }
+
+    setBrebError('');
+    brebSubmittingRef.current = true;
     setBrebSubmitting(true);
     try {
       await submitBrebProof({
         orderId: brebOrder._id,
-        brebReference: brebReferenceInput,
+        brebReference: cleanRef,
         brebProof: 'Transferencia realizada mediante Llave Bre-B oficial',
+        guestToken: brebOrder.guestToken || '',
       });
       navigate(`/payment/pending?orderId=${brebOrder._id}&method=BREB`);
     } catch (err) {
       console.error('Error registrando comprobante Bre-B:', err);
-      navigate(`/payment/pending?orderId=${brebOrder._id}&method=BREB`);
+      const serverMsg =
+        err.response?.data?.error ||
+        err.message ||
+        'No fue posible registrar el comprobante Bre-B. Verifica la referencia e intenta nuevamente.';
+      setBrebError(serverMsg);
     } finally {
+      brebSubmittingRef.current = false;
       setBrebSubmitting(false);
     }
   };
@@ -378,64 +397,31 @@ const Checkout = () => {
     setTimeout(() => setCopiedKey(''), 2500);
   };
 
-  // Generate / Download Invoice
+  // Generate / Download Invoice (authenticated Blob stream, never static public path)
   const handleDownloadInvoice = async () => {
     if (!createdOrder) return;
     setInvoiceLoading(true);
     setInvoiceMessage('');
     try {
-      const res = await fetch(`${API_URL}/api/invoice/generate-invoice/${createdOrder._id}`);
-      const data = await res.json();
-      if (data.message) {
-        setInvoiceMessage('Factura generada y enviada a tu correo.');
-        if (data.pdfPath) {
-          window.open(`${API_URL}${data.pdfPath}`, '_blank');
-        }
-      } else {
-        setInvoiceMessage('Factura en trámite.');
-      }
+      await downloadInvoicePdf(createdOrder._id, {
+        guestToken: (createdOrder && createdOrder.guestToken) || '',
+      });
+      setInvoiceMessage('Factura generada y descargada exitosamente.');
     } catch (err) {
       console.error('Error generando factura:', err);
-      setInvoiceMessage('No se pudo generar la factura en este momento.');
+      setInvoiceMessage(err.message || 'No se pudo generar la factura en este momento.');
     } finally {
       setInvoiceLoading(false);
     }
   };
 
-  // ----------------------------------------------------
-  // UNAPPROVED / NOT LOGGED IN STATE
-  // ----------------------------------------------------
-  if (!loadingUser && !user) {
-    return (
-      <>
-        <main className="checkout-page-wrapper">
-          <div className="container-editorial checkout-auth-gate">
-            <FiShield size={48} className="gate-icon" aria-hidden="true" />
-            <span className="editorial-label">COMPRA SEGURA NOIR</span>
-            <h1 className="gate-title">INICIA SESIÓN PARA CONTINUAR</h1>
-            <p className="gate-desc">
-              Para garantizar la trazabilidad de tus prendas del DROP 01 y el despacho en Bogotá, por favor ingresa con tu cuenta o regístrate en NOIR.
-            </p>
-            <div className="gate-actions">
-              <Link to="/login" className="noir-btn noir-btn-primary">
-                INICIAR SESIÓN
-              </Link>
-              <Link to="/register" className="noir-btn noir-btn-secondary">
-                CREAR CUENTA
-              </Link>
-            </div>
-          </div>
-        </main>
-        <Footer />
-      </>
-    );
-  }
+
 
   // ----------------------------------------------------
   // BRE-B ASSISTED MODAL / SCREEN
   // ----------------------------------------------------
   if (brebOrder) {
-    const orderNum = brebOrder.orderNumber || brebOrder._id.slice(-6).toUpperCase();
+    const orderNum = brebOrder.orderNumber || String(brebOrder._id || '').slice(-6).toUpperCase();
     const waBrebMsg = encodeURIComponent(
       `*NOIR APPAREL — COMPROBANTE BRE-B %23${orderNum}*%0A%0A` +
         `*Cliente:* ${formData.name}%0A` +
@@ -493,18 +479,30 @@ const Checkout = () => {
               </div>
             </div>
 
-            <form onSubmit={handleConfirmBrebPayment} className="breb-confirmation-form">
+            <form onSubmit={handleConfirmBrebPayment} className="breb-confirmation-form" noValidate>
+              {brebError && (
+                <div className="checkout-alert-error" role="alert" style={{ marginBottom: '1rem' }}>
+                  <FiAlertTriangle size={18} className="alert-icon" aria-hidden="true" />
+                  <span>{brebError}</span>
+                </div>
+              )}
+
               <div className="form-field full-width">
                 <label htmlFor="breb-ref" className="field-label">
-                  Número de Aprobación / Comprobante (Opcional)
+                  Número de Aprobación / Comprobante *
                 </label>
                 <input
                   id="breb-ref"
                   type="text"
-                  className="noir-input"
-                  placeholder="Ej: 84920492 ó últimos dígitos"
+                  className={`noir-input ${brebError ? 'input-error' : ''}`}
+                  placeholder="Ej: 84920492 ó código de aprobación"
                   value={brebReferenceInput}
-                  onChange={(e) => setBrebReferenceInput(e.target.value)}
+                  onChange={(e) => {
+                    setBrebReferenceInput(e.target.value);
+                    if (brebError) setBrebError('');
+                  }}
+                  aria-invalid={Boolean(brebError)}
+                  required
                 />
               </div>
 
@@ -547,7 +545,7 @@ const Checkout = () => {
   // ----------------------------------------------------
   if (createdOrder) {
     const waUrl = buildWhatsAppUrl(createdOrder);
-    const orderNum = createdOrder.orderNumber || createdOrder._id.slice(-6).toUpperCase();
+    const orderNum = createdOrder.orderNumber || String(createdOrder._id || '').slice(-6).toUpperCase();
 
     return (
       <>
@@ -605,9 +603,15 @@ const Checkout = () => {
                   <span>{invoiceLoading ? 'Generando...' : 'Descargar Factura PDF'}</span>
                 </button>
 
-                <Link to="/orders" className="noir-btn noir-btn-secondary">
-                  Ver Mis Pedidos
-                </Link>
+                {!user ? (
+                  <Link to="/register" className="noir-btn noir-btn-secondary">
+                    Crear Cuenta NOIR (Opcional)
+                  </Link>
+                ) : (
+                  <Link to="/orders" className="noir-btn noir-btn-secondary">
+                    Ver Mis Pedidos
+                  </Link>
+                )}
               </div>
 
               {invoiceMessage && <p className="invoice-status-note">{invoiceMessage}</p>}
@@ -672,7 +676,20 @@ const Checkout = () => {
             >
               <form onSubmit={handlePlaceOrder} id="checkout-order-form" noValidate>
                 <div className="form-card">
-                  <h2 className="form-section-title">1. DATOS DEL CLIENTE</h2>
+                  <div className="form-section-header">
+                    <h2 className="form-section-title">1. DATOS DEL CLIENTE</h2>
+                    {loadingUser ? (
+                      <span style={{ fontSize: '0.72rem', color: 'var(--noir-text-muted)' }}>Verificando cuenta...</span>
+                    ) : user ? (
+                      <span className="guest-badge active" style={{ fontSize: '0.72rem', color: 'var(--noir-accent-champagne)', letterSpacing: '0.05em' }}>
+                        Cuenta NOIR: {user.name}
+                      </span>
+                    ) : (
+                      <div className="guest-login-hint" style={{ fontSize: '0.75rem', color: 'var(--noir-text-muted)' }}>
+                        ¿Tienes cuenta? <Link to="/login" style={{ color: 'var(--noir-accent-champagne)', textDecoration: 'underline' }}>Inicia sesión</Link>
+                      </div>
+                    )}
+                  </div>
                   <div className="form-fields-grid">
                     <div className="form-field full-width">
                       <label htmlFor="input-name" className="field-label">

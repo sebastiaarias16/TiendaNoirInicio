@@ -5,23 +5,23 @@ import ProductCard from '../components/ProductCard';
 import Footer from '../components/Footer';
 import { CartContext } from '../CartContext';
 import { getProductGender, normalizeCategory } from '../utils/productUtils';
+import { buildAssetUrl } from '../config/apiConfig';
 import '../styles/products.css';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
 
-const COLLECTION_METADATA = {
+const getCollectionMetadata = () => ({
   men: {
     title: 'MEN',
     eyebrow: 'NOIR // PERFORMANCE & COMPRESSION',
     description: 'Performance-driven essentials for training and movement.',
-    image: `${API_URL}/uploads/marketing/IMGHOMBRE.jpg`,
+    image: buildAssetUrl('/uploads/marketing/IMGHOMBRE.jpg'),
     fallback: '/Img/promocion1.jpg',
   },
   women: {
     title: 'WOMEN',
     eyebrow: 'NOIR // TECHNICAL SILHOUETTES',
     description: 'Technical silhouettes built for performance and evolution.',
-    image: `${API_URL}/uploads/marketing/IMGMUJER.jpg`,
+    image: buildAssetUrl('/uploads/marketing/IMGMUJER.jpg'),
     fallback: '/Img/promo2.jpg',
   },
   all: {
@@ -30,9 +30,10 @@ const COLLECTION_METADATA = {
     description: 'Explore the latest NOIR releases. Engineered for discipline and everyday performance.',
     image: null,
   },
-};
+});
 
 const Products = () => {
+  const collectionMetadata = useMemo(() => getCollectionMetadata(), []);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -72,20 +73,22 @@ const Products = () => {
 
   // Update document title for editorial polish
   useEffect(() => {
-    const meta = COLLECTION_METADATA[genderParam] || COLLECTION_METADATA.all;
+    const meta = collectionMetadata[genderParam] || collectionMetadata.all;
     document.title = `${meta.title} — NOIR APPAREL`;
-  }, [genderParam]);
+  }, [genderParam, collectionMetadata]);
 
   // Derive unique categories available from the authentic products
   const availableCategories = useMemo(() => {
     const cats = new Set();
     products.forEach((p) => {
+      if (genderParam === 'men' && getProductGender(p) !== 'men') return;
+      if (genderParam === 'women' && getProductGender(p) !== 'women') return;
       if (p.categoria) {
         cats.add(normalizeCategory(p.categoria));
       }
     });
     return ['Todas', ...Array.from(cats).sort()];
-  }, [products]);
+  }, [products, genderParam]);
 
   // Filter products by gender and category
   const filteredProducts = useMemo(() => {
@@ -149,7 +152,7 @@ const Products = () => {
     setSearchParams({}, { replace: true });
   };
 
-  const currentMeta = COLLECTION_METADATA[genderParam] || COLLECTION_METADATA.all;
+  const currentMeta = collectionMetadata[genderParam] || collectionMetadata.all;
   const isFiltered = categoryParam !== 'all' || sortParam !== 'featured';
 
   return (
@@ -326,10 +329,10 @@ const Products = () => {
             </div>
           ) : sortedProducts.length === 0 ? (
             <div className="collection-empty-state">
-              <span className="editorial-label">SIN RESULTADOS</span>
-              <h2 className="empty-state-title">NO HAY PRENDAS DISPONIBLES EN ESTA SELECCIÓN</h2>
+              <span className="editorial-label">PRÓXIMAMENTE</span>
+              <h2 className="empty-state-title">COLECCIÓN EN PREPARACIÓN</h2>
               <p className="empty-state-text">
-                Prueba seleccionando otra categoría o restablece los filtros para ver la colección completa de NOIR.
+                Las prendas de esta selección están actualmente en producción o agotadas para este ciclo. Explora otras siluetas o revisa la colección completa de NOIR.
               </p>
               <button
                 type="button"

@@ -7,9 +7,9 @@ import SizeGuideModal from '../components/SizeGuideModal';
 import CartConfirmationDrawer from '../components/CartConfirmationDrawer';
 import { getProductGender, formatCOP, getImageSrc } from '../utils/productUtils';
 import { FiChevronDown, FiChevronUp, FiMinus, FiPlus, FiShoppingBag, FiTruck, FiShield, FiInfo } from 'react-icons/fi';
+import { buildAssetUrl } from '../config/apiConfig';
 import '../styles/productDetail.css';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
 
 const ProductDetail = () => {
   const { id } = useParams();
@@ -107,11 +107,11 @@ const ProductDetail = () => {
     return list.map((img) => {
       if (!img) return '/Img/foto.png';
       if (img.startsWith('http://') || img.startsWith('https://')) return img;
-      if (img.startsWith('/uploads/')) return `${API_URL}${img}`;
-      if (img.startsWith('uploads/')) return `${API_URL}/${img}`;
-      if (img.startsWith('productos/')) return `${API_URL}/uploads/${img}`;
+      if (img.startsWith('/uploads/')) return buildAssetUrl(img);
+      if (img.startsWith('uploads/')) return buildAssetUrl(img);
+      if (img.startsWith('productos/')) return buildAssetUrl(`uploads/${img}`);
       if (img.startsWith('/')) return img;
-      return `${API_URL}/uploads/${img}`;
+      return buildAssetUrl(`uploads/${img}`);
     });
   }, [product]);
 

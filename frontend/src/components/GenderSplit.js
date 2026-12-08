@@ -1,16 +1,15 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
+import { buildAssetUrl } from '../config/apiConfig';
 import '../styles/genderSplit.css';
 
-const API_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:3000';
-
-const panels = [
+const getPanels = () => [
   {
     id: 'men',
     title: 'MEN',
     descriptor: 'PERFORMANCE / STRUCTURE / STRENGTH',
-    image: `${API_URL}/uploads/marketing/IMGHOMBRE.jpg`,
+    image: buildAssetUrl('/uploads/marketing/IMGHOMBRE.jpg'),
     fallback: '/Img/promocion1.jpg',
     link: '/products?gender=men',
     cta: 'EXPLORAR HOMBRE',
@@ -19,7 +18,7 @@ const panels = [
     id: 'women',
     title: 'WOMEN',
     descriptor: 'PERFORMANCE / FORM / EVOLUTION',
-    image: `${API_URL}/uploads/marketing/IMGMUJER.jpg`,
+    image: buildAssetUrl('/uploads/marketing/IMGMUJER.jpg'),
     fallback: '/Img/promo2.jpg',
     link: '/products?gender=women',
     cta: 'EXPLORAR MUJER',
@@ -27,6 +26,8 @@ const panels = [
 ];
 
 const GenderSplit = () => {
+  const panels = useMemo(() => getPanels(), []);
+
   return (
     <section className="noir-gender-split" aria-label="Colecciones por género">
       <div className="gender-split-container">

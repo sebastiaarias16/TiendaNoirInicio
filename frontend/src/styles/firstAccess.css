@@ -7,12 +7,14 @@
   color: #f5f5f5;
   min-height: 100vh;
   padding-bottom: 80px;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 /* SECTION A: HERO */
 .first-access-hero {
   position: relative;
-  padding: clamp(90px, 12vw, 150px) var(--space-lg) clamp(60px, 8vw, 90px);
+  padding: calc(var(--header-height, 72px) + var(--announcement-height, 36px) + clamp(24px, 5vw, 56px)) var(--space-lg) clamp(60px, 8vw, 90px);
   text-align: center;
   background: radial-gradient(circle at 50% 20%, rgba(197, 168, 128, 0.08) 0%, rgba(11, 11, 11, 0) 70%);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -21,7 +23,10 @@
 .first-access-badge-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
   background: rgba(197, 168, 128, 0.1);
   border: 1px solid rgba(197, 168, 128, 0.3);
   color: #d4af37;
@@ -32,6 +37,7 @@
   padding: 6px 14px;
   border-radius: 999px;
   margin-bottom: 24px;
+  text-align: center;
 }
 
 .first-access-badge-pill .pulse-dot {
@@ -337,23 +343,25 @@
 
 /* SECTION D: REGISTRATION FORM */
 .vip-form-container {
+  width: 100%;
   max-width: 760px;
   margin: 0 auto;
   background-color: #141414;
   border: 1px solid rgba(255, 255, 255, 0.1);
   padding: clamp(32px, 5vw, 60px) clamp(20px, 4vw, 50px);
   position: relative;
+  box-sizing: border-box;
 }
 
 .vip-form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 20px;
 }
 
 @media (max-width: 640px) {
   .vip-form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -361,6 +369,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .vip-form-field.full-width {
@@ -442,6 +452,11 @@
   font-size: 0.88rem;
   border-radius: 0;
   cursor: pointer;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  text-overflow: ellipsis;
 }
 
 /* SECTION E: CONSENTS & HABEAS DATA */
