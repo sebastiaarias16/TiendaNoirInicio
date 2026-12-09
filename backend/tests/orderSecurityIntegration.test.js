@@ -24,13 +24,17 @@ const path = require('path');
 const jwt = require('jsonwebtoken');
 const { Duplex } = require('stream');
 const mongoose = require('mongoose');
+const axios = require('axios');
 
 process.env.NODE_ENV = 'production';
 process.env.FRONTEND_URL = 'https://noir.example';
 process.env.CORS_ALLOWED_ORIGINS = '';
 process.env.JWT_SECRET = 'noir_integration_test_secret_only';
+process.env.WOMPI_ENVIRONMENT = 'production';
 process.env.WOMPI_PUBLIC_KEY = 'pub_test_noir_integration_key';
+process.env.WOMPI_PRIVATE_KEY = 'prv_test_noir_integration_private_key';
 process.env.WOMPI_INTEGRITY_SECRET = 'test_integrity_secret_noir_2026';
+process.env.WOMPI_EVENTS_SECRET = 'test_events_secret_noir_2026';
 
 // Stubear generación de PDF (escribe un PDF mínimo válido) y SMTP antes de cargar server.js
 const pdfUtilPath = require.resolve('../utils/generateInvoicePDF');
@@ -38,12 +42,14 @@ const emailUtilPath = require.resolve('../utils/sendInvoiceEmail');
 const createdTempFiles = [];
 let shouldFailInvoiceEmail = false;
 let invoiceEmailAttempts = 0;
+let pdfGenerationAttempts = 0;
 
 require.cache[pdfUtilPath] = {
   id: pdfUtilPath,
   filename: pdfUtilPath,
   loaded: true,
   exports: async (orderData, pdfPath) => {
+    pdfGenerationAttempts++;
     fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
     fs.writeFileSync(pdfPath, Buffer.from(`%PDF-1.4\n%NOIR-TEST-${orderData.orderNumber}\n%%EOF\n`));
     createdTempFiles.push(pdfPath);
@@ -237,12 +243,86 @@ async function runIntegrationTests() {
 
   const origProductFindById = Product.findById;
   const origProductFindOneAndUpdate = Product.findOneAndUpdate;
+  const origProductFindByIdAndUpdate = Product.findByIdAndUpdate;
   const origCounterFindByIdAndUpdate = Counter.findByIdAndUpdate;
   const origUserFindById = User.findById;
   const origOrderSave = Order.prototype.save;
   const origOrderFindById = Order.findById;
   const origOrderFind = Order.find;
   const origOrderFindOne = Order.findOne;
+  const origOrderFindOneAndUpdate = Order.findOneAndUpdate;
+  const origOrderUpdateOne = Order.updateOne;
+  const origAxiosGet = axios.get;
+
+  const { releaseOrderStock } = require('../services/stockService');
+  const wompiApiTransactions = new Map();
+  let wompiApiDelayMs = 0;
+
+  axios.get = async (url) => {
+    if (wompiApiDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, wompiApiDelayMs));
+    }
+    const txId = String(url).split('/transactions/')[1];
+    if (txId && wompiApiTransactions.has(txId)) {
+      return { data: { data: wompiApiTransactions.get(txId) } };
+    }
+    const err = new Error('Wompi mock transaction not found');
+    err.response = { status: 404, data: { error: 'not found' } };
+    throw err;
+  };
+
+  function getNestedVal(obj, dottedPath) {
+    return dottedPath.split('.').reduce((acc, part) => (acc != null ? acc[part] : undefined), obj);
+  }
+
+  function setNestedVal(obj, dottedPath, value) {
+    const parts = dottedPath.split('.');
+    let cursor = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const k = parts[i];
+      if (!cursor[k] || typeof cursor[k] !== 'object') {
+        cursor[k] = {};
+      }
+      cursor = cursor[k];
+    }
+    cursor[parts[parts.length - 1]] = value;
+  }
+
+  function matchesAtomicFilter(doc, filter) {
+    for (const [key, cond] of Object.entries(filter)) {
+      const val = key.includes('.') ? getNestedVal(doc, key) : doc[key];
+      if (key === '_id') {
+        if (String(val) !== String(cond)) return false;
+        continue;
+      }
+      if (cond && typeof cond === 'object' && !Array.isArray(cond) && !(cond instanceof Date)) {
+        if ('$in' in cond && !cond.$in.includes(val)) return false;
+        if ('$nin' in cond && cond.$nin.includes(val)) return false;
+        if ('$ne' in cond && val === cond.$ne) return false;
+      } else if (val !== cond) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function applyAtomicUpdate(doc, update) {
+    if (update.$set) {
+      for (const [k, v] of Object.entries(update.$set)) {
+        if (k.includes('.')) {
+          setNestedVal(doc, k, v);
+        } else {
+          doc[k] = v;
+        }
+      }
+    }
+    if (update.$push) {
+      for (const [k, v] of Object.entries(update.$push)) {
+        if (!Array.isArray(doc[k])) doc[k] = [];
+        doc[k].push(v);
+      }
+    }
+  }
 
   const capturedLogs = [];
   const origConsoleLog = console.log;
@@ -251,6 +331,13 @@ async function runIntegrationTests() {
   Product.findOneAndUpdate = async (filter) => {
     if (String(filter._id) === String(mockProductId) && mockProduct.stock >= filter.stock.$gte) {
       mockProduct.stock -= filter.stock.$gte;
+      return mockProduct;
+    }
+    return null;
+  };
+  Product.findByIdAndUpdate = async (id, update) => {
+    if (String(id) === String(mockProductId) && update && update.$inc && typeof update.$inc.stock === 'number') {
+      mockProduct.stock += update.$inc.stock;
       return mockProduct;
     }
     return null;
@@ -283,6 +370,24 @@ async function runIntegrationTests() {
       if (filter.paymentTransactionId && o.paymentTransactionId === filter.paymentTransactionId) return o;
     }
     return null;
+  };
+  Order.findOneAndUpdate = async (filter, update) => {
+    for (const o of storedOrders.values()) {
+      if (matchesAtomicFilter(o, filter)) {
+        applyAtomicUpdate(o, update);
+        return o;
+      }
+    }
+    return null;
+  };
+  Order.updateOne = async (filter, update) => {
+    for (const o of storedOrders.values()) {
+      if (matchesAtomicFilter(o, filter)) {
+        applyAtomicUpdate(o, update);
+        return { modifiedCount: 1 };
+      }
+    }
+    return { modifiedCount: 0 };
   };
 
   let passed = 0;
@@ -1050,16 +1155,556 @@ async function runIntegrationTests() {
       assert.strictEqual(rMissing.status, 404);
       assert.strictEqual(rMissing.rawBody.toLowerCase().includes('c:\\'), false);
     });
+
+    // =========================================================================
+    // BLOQUE H: ENDURECIMIENTO WOMPI EN EXPRESS REAL (WEBHOOK + CONCURRENCIA + ATOMICIDAD)
+    // =========================================================================
+    function buildSignedWompiEvent({
+      event = 'transaction.updated',
+      data,
+      timestamp = 1718000555,
+      properties = ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'],
+      secret = process.env.WOMPI_EVENTS_SECRET,
+      overrideChecksum = null,
+    }) {
+      let concatenated = '';
+      for (const propPath of properties) {
+        const val = propPath.split('.').reduce((acc, part) => (acc ? acc[part] : undefined), data);
+        concatenated += String(val);
+      }
+      concatenated += String(timestamp) + String(secret);
+      const checksum =
+        overrideChecksum !== null
+          ? overrideChecksum
+          : crypto.createHash('sha256').update(concatenated, 'utf8').digest('hex');
+
+      return {
+        event,
+        data,
+        timestamp,
+        signature: {
+          properties,
+          checksum,
+        },
+      };
+    }
+
+    async function createCardOrderAndPrepareWompi() {
+      const rOrd = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/orders',
+        body: {
+          customerName: 'Laura Wompi Test',
+          customerEmail: 'laura.wompi@noir.example',
+          phone: '3005556677',
+          shippingAddress: 'Carrera 15 # 93-40',
+          city: 'Bogotá',
+          paymentMethod: 'CARD',
+          products: [{ productId: String(mockProductId), quantity: 1, talla: 'M', color: 'Negro' }],
+        },
+      });
+      assert.strictEqual(rOrd.status, 201);
+      const orderId = rOrd.json.order._id;
+      const gTok = rOrd.json.guestToken;
+
+      const rCreate = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/create',
+        headers: { 'X-Guest-Token': gTok },
+        body: { orderId },
+      });
+      assert.strictEqual(rCreate.status, 200);
+      return {
+        orderId,
+        guestToken: gTok,
+        reference: rCreate.json.reference,
+        amountInCents: rCreate.json.amountInCents,
+      };
+    }
+
+    await test('21. Wompi create: rechaza método no admitido (BREB -> 400) y falla rápido (500) sin mutar orden si falta WOMPI_INTEGRITY_SECRET', async () => {
+      // Orden BREB no puede iniciar pago Wompi
+      const rBrebCreate = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/create',
+        headers: { 'X-Guest-Token': guestBrebToken },
+        body: { orderId: guestBrebOrderId },
+      });
+      assert.strictEqual(rBrebCreate.status, 400);
+      assert.match(rBrebCreate.json.error, /no admite procesamiento mediante Wompi/i);
+
+      // Orden CARD cuando falta WOMPI_INTEGRITY_SECRET: HTTP 500 y la orden NO se muta
+      const rOrdNoSecret = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/orders',
+        body: {
+          customerName: 'Sin Secreto',
+          customerEmail: 'sinsecreto@noir.example',
+          phone: '3001112233',
+          shippingAddress: 'Calle 100',
+          city: 'Bogotá',
+          paymentMethod: 'CARD',
+          products: [{ productId: String(mockProductId), quantity: 1, talla: 'M', color: 'Negro' }],
+        },
+      });
+      assert.strictEqual(rOrdNoSecret.status, 201);
+      const ordIdNoSec = rOrdNoSecret.json.order._id;
+      const tokNoSec = rOrdNoSecret.json.guestToken;
+      const savedBefore = storedOrders.get(String(ordIdNoSec));
+      assert.strictEqual(savedBefore.paymentReference, undefined);
+
+      const origIntegrity = process.env.WOMPI_INTEGRITY_SECRET;
+      try {
+        delete process.env.WOMPI_INTEGRITY_SECRET;
+        const rFailCreds = await makeHttpRequest({
+          method: 'POST',
+          path: '/api/payments/wompi/create',
+          headers: { 'X-Guest-Token': tokNoSec },
+          body: { orderId: ordIdNoSec },
+        });
+        assert.strictEqual(rFailCreds.status, 500);
+        assert.strictEqual(savedBefore.paymentReference, undefined, 'No debe guardar paymentReference si falta integridad');
+      } finally {
+        process.env.WOMPI_INTEGRITY_SECRET = origIntegrity;
+      }
+    });
+
+    await test('22. Webhook Wompi: rechaza payload inválido (400), firma manipulada (401) e ignora evento válido no admitido (200)', async () => {
+      // Payload malformado
+      const rMalformed = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: { invalid: true },
+      });
+      assert.strictEqual(rMalformed.status, 400);
+
+      // Firma manipulada (checksum incorrecto y formato no hex)
+      const tamperedEvent = buildSignedWompiEvent({
+        data: { transaction: { id: 'tx-tampered-1', status: 'APPROVED', amount_in_cents: 12000000, reference: 'REF-X', currency: 'COP' } },
+        overrideChecksum: 'f'.repeat(64),
+      });
+      const rTampered = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: tamperedEvent,
+      });
+      assert.strictEqual(rTampered.status, 401);
+
+      const badFormatEvent = buildSignedWompiEvent({
+        data: { transaction: { id: 'tx-tampered-2', status: 'APPROVED', amount_in_cents: 12000000, reference: 'REF-X', currency: 'COP' } },
+        overrideChecksum: 'not-valid-hex',
+      });
+      const rBadFormat = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: badFormatEvent,
+      });
+      assert.strictEqual(rBadFormat.status, 401);
+
+      // Evento válido de tipo no admitido (nequi_token.updated): 200 ignored:true sin provocar reintentos
+      const nonTxEvent = buildSignedWompiEvent({
+        event: 'nequi_token.updated',
+        data: { token: { id: 'tok_nequi_1', status: 'APPROVED' } },
+        properties: ['token.id', 'token.status'],
+      });
+      const rNonTx = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: nonTxEvent,
+      });
+      assert.strictEqual(rNonTx.status, 200);
+      assert.strictEqual(rNonTx.json.ignored, true);
+    });
+
+    await test('23. Webhook Wompi: rechaza referencia, moneda, monto o transactionId discrepantes contra consulta autoritativa Wompi', async () => {
+      const ctx = await createCardOrderAndPrepareWompi();
+
+      // A. Referencia incorrecta devuelta por API Wompi
+      wompiApiTransactions.set('tx-bad-ref', {
+        id: 'tx-bad-ref',
+        status: 'APPROVED',
+        reference: 'NOIR-OTRA-REFERENCIA',
+        amount_in_cents: ctx.amountInCents,
+        currency: 'COP',
+      });
+      const evBadRef = buildSignedWompiEvent({
+        data: {
+          transaction: {
+            id: 'tx-bad-ref',
+            status: 'APPROVED',
+            reference: ctx.reference,
+            amount_in_cents: ctx.amountInCents,
+            currency: 'COP',
+          },
+        },
+      });
+      const rBadRef = await makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: evBadRef });
+      assert.strictEqual(rBadRef.status, 400);
+      assert.strictEqual(storedOrders.get(String(ctx.orderId)).paymentStatus, 'PENDING');
+
+      // B. Moneda incorrecta (USD)
+      wompiApiTransactions.set('tx-bad-curr', {
+        id: 'tx-bad-curr',
+        status: 'APPROVED',
+        reference: ctx.reference,
+        amount_in_cents: ctx.amountInCents,
+        currency: 'USD',
+      });
+      const evBadCurr = buildSignedWompiEvent({
+        data: {
+          transaction: {
+            id: 'tx-bad-curr',
+            status: 'APPROVED',
+            reference: ctx.reference,
+            amount_in_cents: ctx.amountInCents,
+            currency: 'COP',
+          },
+        },
+      });
+      const rBadCurr = await makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: evBadCurr });
+      assert.strictEqual(rBadCurr.status, 400);
+      assert.strictEqual(storedOrders.get(String(ctx.orderId)).paymentStatus, 'PENDING');
+
+      // C. Monto incorrecto
+      wompiApiTransactions.set('tx-bad-amt', {
+        id: 'tx-bad-amt',
+        status: 'APPROVED',
+        reference: ctx.reference,
+        amount_in_cents: ctx.amountInCents - 10000,
+        currency: 'COP',
+      });
+      const evBadAmt = buildSignedWompiEvent({
+        data: {
+          transaction: {
+            id: 'tx-bad-amt',
+            status: 'APPROVED',
+            reference: ctx.reference,
+            amount_in_cents: ctx.amountInCents,
+            currency: 'COP',
+          },
+        },
+      });
+      const rBadAmt = await makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: evBadAmt });
+      assert.strictEqual(rBadAmt.status, 400);
+      assert.strictEqual(storedOrders.get(String(ctx.orderId)).paymentStatus, 'PENDING');
+
+      // D. TransactionId discrepante en respuesta Wompi
+      wompiApiTransactions.set('tx-bad-id', {
+        id: 'tx-different-id',
+        status: 'APPROVED',
+        reference: ctx.reference,
+        amount_in_cents: ctx.amountInCents,
+        currency: 'COP',
+      });
+      const evBadId = buildSignedWompiEvent({
+        data: {
+          transaction: {
+            id: 'tx-bad-id',
+            status: 'APPROVED',
+            reference: ctx.reference,
+            amount_in_cents: ctx.amountInCents,
+            currency: 'COP',
+          },
+        },
+      });
+      const rBadId = await makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: evBadId });
+      assert.strictEqual(rBadId.status, 400);
+      assert.strictEqual(storedOrders.get(String(ctx.orderId)).paymentStatus, 'PENDING');
+    });
+
+    await test('24. Webhook Wompi válido + webhook duplicado: aprueba una sola vez, PDF y correo ejecutados 1 sola vez', async () => {
+      const ctx = await createCardOrderAndPrepareWompi();
+      const txId = 'tx-valid-dup-001';
+      wompiApiTransactions.set(txId, {
+        id: txId,
+        status: 'APPROVED',
+        reference: ctx.reference,
+        amount_in_cents: ctx.amountInCents,
+        currency: 'COP',
+        payment_method_type: 'CARD',
+      });
+
+      const validEvent = buildSignedWompiEvent({
+        data: {
+          transaction: {
+            id: txId,
+            status: 'APPROVED',
+            reference: ctx.reference,
+            amount_in_cents: ctx.amountInCents,
+            currency: 'COP',
+            payment_method_type: 'CARD',
+          },
+        },
+      });
+
+      const pdfBefore = pdfGenerationAttempts;
+      const mailBefore = invoiceEmailAttempts;
+
+      const r1 = await makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: validEvent });
+      assert.strictEqual(r1.status, 200);
+      assert.strictEqual(r1.json.paymentStatus, 'APPROVED');
+      assert.strictEqual(r1.json.orderStatus, 'CONFIRMED');
+      assert.strictEqual(pdfGenerationAttempts, pdfBefore + 1);
+      assert.strictEqual(invoiceEmailAttempts, mailBefore + 1);
+
+      // Segundo webhook idéntico (duplicado)
+      const r2 = await makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: validEvent });
+      assert.strictEqual(r2.status, 200);
+      assert.strictEqual(r2.json.alreadyApproved, true);
+      assert.strictEqual(pdfGenerationAttempts, pdfBefore + 1, 'No debe regenerar PDF en webhook duplicado');
+      assert.strictEqual(invoiceEmailAttempts, mailBefore + 1, 'No debe reenviar correo en webhook duplicado');
+    });
+
+    await test('25. Concurrencia Webhook + Retorno del navegador: exactamente 1 aprobación atómica, 1 PDF y 1 correo', async () => {
+      const ctx = await createCardOrderAndPrepareWompi();
+      const txId = 'tx-race-concurrent-002';
+      wompiApiTransactions.set(txId, {
+        id: txId,
+        status: 'APPROVED',
+        reference: ctx.reference,
+        amount_in_cents: ctx.amountInCents,
+        currency: 'COP',
+        payment_method_type: 'NEQUI',
+      });
+
+      const validEvent = buildSignedWompiEvent({
+        data: {
+          transaction: {
+            id: txId,
+            status: 'APPROVED',
+            reference: ctx.reference,
+            amount_in_cents: ctx.amountInCents,
+            currency: 'COP',
+            payment_method_type: 'NEQUI',
+          },
+        },
+      });
+
+      const pdfBefore = pdfGenerationAttempts;
+      const mailBefore = invoiceEmailAttempts;
+      wompiApiDelayMs = 25; // Forzar traslape real entre webhook y retorno de navegador
+
+      try {
+        const [rWebhook, rReturn] = await Promise.all([
+          makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: validEvent }),
+          makeHttpRequest({
+            method: 'GET',
+            path: `/api/payments/status/by-reference/${encodeURIComponent(ctx.reference)}?id=${txId}`,
+            headers: { 'X-Guest-Token': ctx.guestToken },
+          }),
+        ]);
+
+        assert.strictEqual(rWebhook.status, 200);
+        assert.strictEqual(rReturn.status, 200);
+        assert.strictEqual(rReturn.json.paymentStatus, 'APPROVED');
+        assert.strictEqual(rReturn.json.orderStatus, 'CONFIRMED');
+        assert.strictEqual(pdfGenerationAttempts, pdfBefore + 1, 'PDF debe generarse exactamente 1 vez');
+        assert.strictEqual(invoiceEmailAttempts, mailBefore + 1, 'Correo debe enviarse exactamente 1 vez');
+
+        const ord = storedOrders.get(String(ctx.orderId));
+        const approvalEvents = (ord.paymentAuditTrail || []).filter(
+          (e) => e.eventType === 'PAYMENT_APPROVED' || e.eventType === 'PAYMENT_APPROVED_SYNC'
+        );
+        assert.strictEqual(approvalEvents.length, 1, 'Solo debe registrarse 1 evento de aprobación atómica');
+      } finally {
+        wompiApiDelayMs = 0;
+      }
+    });
+
+    await test('26. Aprobación tardía tras expiración/cancelación y stock liberado: NO confirma orden ni envía factura, marca revisión manual', async () => {
+      const ctx = await createCardOrderAndPrepareWompi();
+      const ord = storedOrders.get(String(ctx.orderId));
+      // Simular expiración ya procesada y stock ya liberado
+      ord.paymentExpiresAt = new Date(Date.now() - 60000);
+      const rExpCheck = await makeHttpRequest({
+        method: 'GET',
+        path: `/api/payments/${ctx.orderId}`,
+        headers: { 'X-Guest-Token': ctx.guestToken },
+      });
+      assert.strictEqual(rExpCheck.status, 200);
+      assert.strictEqual(rExpCheck.json.paymentStatus, 'EXPIRED');
+      assert.strictEqual(rExpCheck.json.orderStatus, 'CANCELLED');
+      assert.strictEqual(ord.stockReleased, true);
+
+      const txId = 'tx-late-approved-003';
+      wompiApiTransactions.set(txId, {
+        id: txId,
+        status: 'APPROVED',
+        reference: ctx.reference,
+        amount_in_cents: ctx.amountInCents,
+        currency: 'COP',
+        payment_method_type: 'CARD',
+      });
+
+      const lateEvent = buildSignedWompiEvent({
+        data: {
+          transaction: {
+            id: txId,
+            status: 'APPROVED',
+            reference: ctx.reference,
+            amount_in_cents: ctx.amountInCents,
+            currency: 'COP',
+          },
+        },
+      });
+
+      const pdfBefore = pdfGenerationAttempts;
+      const mailBefore = invoiceEmailAttempts;
+      const rLate = await makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: lateEvent });
+
+      assert.strictEqual(rLate.status, 200);
+      assert.strictEqual(rLate.json.requiresManualReview, true);
+      assert.strictEqual(rLate.json.paymentStatus, 'EXPIRED', 'No debe mutar silenciosamente a APPROVED');
+      assert.strictEqual(rLate.json.orderStatus, 'CANCELLED', 'No debe mutar silenciosamente a CONFIRMED');
+      assert.strictEqual(pdfGenerationAttempts, pdfBefore, 'No debe emitir factura en aprobación tardía sin stock');
+      assert.strictEqual(invoiceEmailAttempts, mailBefore, 'No debe enviar correo de confirmación');
+      assert.strictEqual(ord.paymentMetadata.lateApprovalReview.requiresManualReview, true);
+      assert.strictEqual(ord.paymentMetadata.lateApprovalReview.transactionId, txId);
+      assert.ok(
+        ord.paymentAuditTrail.some((e) => e.eventType === 'LATE_PAYMENT_APPROVED_REQUIRES_MANUAL_REVIEW')
+      );
+    });
+
+    await test('27. Eventos tardíos PENDING / DECLINED / ERROR nunca degradan órdenes APPROVED, DECLINED o EXPIRED', async () => {
+      // 1. Orden ya APPROVED recibe PENDING y DECLINED tardíos
+      const ctxApproved = await createCardOrderAndPrepareWompi();
+      const txApproved = 'tx-term-app-004';
+      wompiApiTransactions.set(txApproved, {
+        id: txApproved,
+        status: 'APPROVED',
+        reference: ctxApproved.reference,
+        amount_in_cents: ctxApproved.amountInCents,
+        currency: 'COP',
+      });
+      await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: buildSignedWompiEvent({
+          data: { transaction: wompiApiTransactions.get(txApproved) },
+        }),
+      });
+      const stockAfterApprove = mockProduct.stock;
+
+      // Enviar PENDING tardío
+      wompiApiTransactions.set('tx-late-pend-1', {
+        id: 'tx-late-pend-1',
+        status: 'PENDING',
+        reference: ctxApproved.reference,
+        amount_in_cents: ctxApproved.amountInCents,
+        currency: 'COP',
+      });
+      const rPendOnApproved = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: buildSignedWompiEvent({ data: { transaction: wompiApiTransactions.get('tx-late-pend-1') } }),
+      });
+      assert.strictEqual(rPendOnApproved.status, 200);
+      assert.strictEqual(storedOrders.get(String(ctxApproved.orderId)).paymentStatus, 'APPROVED');
+
+      // Enviar DECLINED tardío sobre orden ya APPROVED
+      wompiApiTransactions.set('tx-late-decl-1', {
+        id: 'tx-late-decl-1',
+        status: 'DECLINED',
+        reference: ctxApproved.reference,
+        amount_in_cents: ctxApproved.amountInCents,
+        currency: 'COP',
+      });
+      const rDeclOnApproved = await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: buildSignedWompiEvent({ data: { transaction: wompiApiTransactions.get('tx-late-decl-1') } }),
+      });
+      assert.strictEqual(rDeclOnApproved.status, 200);
+      assert.strictEqual(storedOrders.get(String(ctxApproved.orderId)).paymentStatus, 'APPROVED');
+      assert.strictEqual(mockProduct.stock, stockAfterApprove, 'Nunca debe liberar stock de una orden APPROVED');
+
+      // 2. Orden DECLINED recibe PENDING tardío -> no debe volver a PROCESSING
+      const ctxDecl = await createCardOrderAndPrepareWompi();
+      wompiApiTransactions.set('tx-decl-init', {
+        id: 'tx-decl-init',
+        status: 'DECLINED',
+        reference: ctxDecl.reference,
+        amount_in_cents: ctxDecl.amountInCents,
+        currency: 'COP',
+      });
+      await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: buildSignedWompiEvent({ data: { transaction: wompiApiTransactions.get('tx-decl-init') } }),
+      });
+      assert.strictEqual(storedOrders.get(String(ctxDecl.orderId)).paymentStatus, 'DECLINED');
+
+      wompiApiTransactions.set('tx-late-pend-on-decl', {
+        id: 'tx-late-pend-on-decl',
+        status: 'PENDING',
+        reference: ctxDecl.reference,
+        amount_in_cents: ctxDecl.amountInCents,
+        currency: 'COP',
+      });
+      await makeHttpRequest({
+        method: 'POST',
+        path: '/api/payments/wompi/webhook',
+        body: buildSignedWompiEvent({ data: { transaction: wompiApiTransactions.get('tx-late-pend-on-decl') } }),
+      });
+      assert.strictEqual(storedOrders.get(String(ctxDecl.orderId)).paymentStatus, 'DECLINED');
+    });
+
+    await test('28. Liberación de stock concurrente (2 webhooks DECLINED + 3 llamadas directas): inventario reintegrado exactamente 1 vez', async () => {
+      const ctx = await createCardOrderAndPrepareWompi();
+      const stockBeforeRelease = mockProduct.stock;
+      const txId = 'tx-conc-decline-005';
+      wompiApiTransactions.set(txId, {
+        id: txId,
+        status: 'DECLINED',
+        reference: ctx.reference,
+        amount_in_cents: ctx.amountInCents,
+        currency: 'COP',
+      });
+      const declineEvent = buildSignedWompiEvent({
+        data: { transaction: wompiApiTransactions.get(txId) },
+      });
+
+      wompiApiDelayMs = 20;
+      try {
+        const [r1, r2] = await Promise.all([
+          makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: declineEvent }),
+          makeHttpRequest({ method: 'POST', path: '/api/payments/wompi/webhook', body: declineEvent }),
+        ]);
+        assert.strictEqual(r1.status, 200);
+        assert.strictEqual(r2.status, 200);
+      } finally {
+        wompiApiDelayMs = 0;
+      }
+
+      assert.strictEqual(mockProduct.stock, stockBeforeRelease + 1, 'Stock debe incrementarse exactamente 1 vez');
+
+      // También probar 3 llamadas concurrentes directas sobre una nueva orden pendiente
+      const ctx2 = await createCardOrderAndPrepareWompi();
+      const ord2 = storedOrders.get(String(ctx2.orderId));
+      const stockBeforeDirect = mockProduct.stock;
+      const results = await Promise.all([
+        releaseOrderStock(ord2, 'CONCURRENT_1'),
+        releaseOrderStock(ord2, 'CONCURRENT_2'),
+        releaseOrderStock(ord2, 'CONCURRENT_3'),
+      ]);
+      const winners = results.filter(Boolean);
+      assert.strictEqual(winners.length, 1, 'Solo 1 llamada concurrente debe ganar el lock atómico');
+      assert.strictEqual(mockProduct.stock, stockBeforeDirect + 1, 'Stock reintegrado exactamente 1 vez');
+    });
   } finally {
     console.log = origConsoleLog;
     Product.findById = origProductFindById;
     Product.findOneAndUpdate = origProductFindOneAndUpdate;
+    Product.findByIdAndUpdate = origProductFindByIdAndUpdate;
     Counter.findByIdAndUpdate = origCounterFindByIdAndUpdate;
     User.findById = origUserFindById;
     Order.prototype.save = origOrderSave;
     Order.findById = origOrderFindById;
     Order.find = origOrderFind;
     Order.findOne = origOrderFindOne;
+    Order.findOneAndUpdate = origOrderFindOneAndUpdate;
+    Order.updateOne = origOrderUpdateOne;
+    axios.get = origAxiosGet;
 
     // Limpiar archivos PDF temporales creados durante las pruebas
     for (const tempFile of createdTempFiles) {

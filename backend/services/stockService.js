@@ -1,4 +1,5 @@
 const Product = require('../models/Product');
+const Order = require('../models/Order');
 
 /**
  * NOIR Stock Service
@@ -45,39 +46,70 @@ async function reserveStock(authoritativeProducts) {
 }
 
 /**
- * Idempotently releases reserved stock back into available inventory
+ * Atomically and idempotently releases reserved stock back into available inventory
  * for cancelled, declined, or expired orders.
- * Will NEVER increment stock more than once for the same order.
+ * Uses a conditional atomic findOneAndUpdate claim so concurrent requests can NEVER
+ * increment inventory twice or release stock for an APPROVED / CONFIRMED order.
  */
 async function releaseOrderStock(order, reason = 'PAYMENT_FAILED_OR_EXPIRED') {
-  if (!order) return false;
+  if (!order || !order._id) return false;
 
-  // Idempotency check: never release twice
+  // Fast-path guard in memory before DB round-trip
   if (order.stockReleased || !order.stockReserved) {
     return false;
   }
 
-  for (const item of order.products) {
+  // Atomic conditional claim in MongoDB: only one concurrent caller can win this update
+  const claimedOrder = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      stockReserved: true,
+      stockReleased: false,
+      paymentStatus: { $ne: 'APPROVED' },
+      orderStatus: { $ne: 'CONFIRMED' },
+    },
+    {
+      $set: {
+        stockReleased: true,
+        stockReserved: false,
+      },
+      $push: {
+        paymentAuditTrail: {
+          eventType: 'STOCK_COMPENSATION_RELEASED',
+          provider: order.paymentProvider || 'NONE',
+          reference: order.paymentReference || order.orderNumber,
+          timestamp: new Date(),
+          details: { reason },
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (!claimedOrder) {
+    return false;
+  }
+
+  const productsToRelease = Array.isArray(claimedOrder.products)
+    ? claimedOrder.products
+    : Array.isArray(order.products)
+      ? order.products
+      : [];
+
+  for (const item of productsToRelease) {
     const pid = item.productId?._id || item.productId;
-    const qty = item.quantity || 1;
+    const qty = Number(item.quantity) || 1;
+    if (!pid || qty <= 0) continue;
 
     await Product.findByIdAndUpdate(pid, {
       $inc: { stock: qty },
     });
   }
 
+  // Keep caller's in-memory reference aligned with atomic persisted flags
   order.stockReleased = true;
   order.stockReserved = false;
 
-  order.paymentAuditTrail.push({
-    eventType: 'STOCK_COMPENSATION_RELEASED',
-    provider: order.paymentProvider || 'NONE',
-    reference: order.paymentReference || order.orderNumber,
-    timestamp: new Date(),
-    details: { reason },
-  });
-
-  await order.save();
   return true;
 }
 

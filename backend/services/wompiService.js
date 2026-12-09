@@ -10,22 +10,38 @@ const axios = require('axios');
  * - Sandbox and Production environment separation
  */
 
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/i;
+
 function getWompiConfig() {
-  const isProd =
-    process.env.WOMPI_ENVIRONMENT === 'production' ||
-    process.env.NODE_ENV === 'production';
+  const explicitEnv = (process.env.WOMPI_ENVIRONMENT || '').trim().toLowerCase();
+  const isProd = explicitEnv
+    ? explicitEnv === 'production'
+    : process.env.NODE_ENV === 'production';
   return {
     isProd,
-    publicKey: process.env.WOMPI_PUBLIC_KEY || '',
-    privateKey: process.env.WOMPI_PRIVATE_KEY || '',
-    integritySecret: process.env.WOMPI_INTEGRITY_SECRET || '',
-    eventsSecret: process.env.WOMPI_EVENTS_SECRET || '',
+    publicKey: (process.env.WOMPI_PUBLIC_KEY || '').trim(),
+    privateKey: (process.env.WOMPI_PRIVATE_KEY || '').trim(),
+    integritySecret: (process.env.WOMPI_INTEGRITY_SECRET || '').trim(),
+    eventsSecret: (process.env.WOMPI_EVENTS_SECRET || '').trim(),
     apiBaseUrl:
       process.env.WOMPI_API_BASE_URL ||
       (isProd ? 'https://production.wompi.co/v1' : 'https://sandbox.wompi.co/v1'),
     checkoutBaseUrl:
       process.env.WOMPI_CHECKOUT_BASE_URL || 'https://checkout.wompi.co',
   };
+}
+
+/**
+ * Validates that minimum Wompi checkout credentials are present before mutating an order.
+ */
+function validateWompiCheckoutCredentials(config = getWompiConfig()) {
+  if (!config.publicKey || !config.integritySecret) {
+    return {
+      valid: false,
+      error: 'Configuración de integridad de pasarela Wompi no disponible en el servidor.',
+    };
+  }
+  return { valid: true };
 }
 
 /**
@@ -91,17 +107,26 @@ function verifyWebhookChecksum(eventBody) {
   concatenated += String(timestamp);
   concatenated += config.eventsSecret;
 
+  const rawChecksum = typeof checksum === 'string' ? checksum.trim() : '';
+  if (!SHA256_HEX_REGEX.test(rawChecksum)) {
+    return { valid: false, error: 'Formato de checksum inválido en el webhook' };
+  }
+
   const calculatedChecksum = crypto
     .createHash('sha256')
     .update(concatenated, 'utf8')
     .digest('hex');
 
-  const isValid = calculatedChecksum.toLowerCase() === String(checksum).toLowerCase();
+  const calculatedBuf = Buffer.from(calculatedChecksum, 'hex');
+  const expectedBuf = Buffer.from(rawChecksum.toLowerCase(), 'hex');
+
+  const isValid =
+    calculatedBuf.length === expectedBuf.length &&
+    crypto.timingSafeEqual(calculatedBuf, expectedBuf);
 
   return {
     valid: isValid,
-    calculatedChecksum,
-    expectedChecksum: checksum,
+    ...(isValid ? {} : { error: 'Checksum de autenticidad del webhook no coincide' }),
   };
 }
 
@@ -168,6 +193,7 @@ function buildWebCheckoutUrl({
 
 module.exports = {
   getWompiConfig,
+  validateWompiCheckoutCredentials,
   generateIntegritySignature,
   verifyWebhookChecksum,
   fetchTransactionFromWompi,

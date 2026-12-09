@@ -9,6 +9,8 @@ process.env.WOMPI_INTEGRITY_SECRET = 'stagtest_integrity_testkey789';
 process.env.WOMPI_EVENTS_SECRET = 'stagtest_events_secret999';
 
 const {
+  getWompiConfig,
+  validateWompiCheckoutCredentials,
   generateIntegritySignature,
   verifyWebhookChecksum,
   buildWebCheckoutUrl,
@@ -418,6 +420,74 @@ async function runTests() {
       orderId: 'not-a-valid-id',
     });
     assert.strictEqual(case4.type, 'INVALID', 'ID no válido debe ser marcado como inválido');
+  });
+
+  // ----------------------------------------------------
+  // 16. Checksum format & length validation (timingSafeEqual safety)
+  // ----------------------------------------------------
+  test('16. Security: verifyWebhookChecksum rejects non-hex, truncated, or mismatched-length checksums safely', () => {
+    const baseEvent = {
+      event: 'transaction.updated',
+      data: { transaction: { id: 'tx-fmt-1', status: 'APPROVED', amount_in_cents: 10000 } },
+      timestamp: 1718000000,
+    };
+
+    for (const badChecksum of ['', 'abc', 'z'.repeat(64), '0'.repeat(63), '0'.repeat(65), null, 12345]) {
+      const res = verifyWebhookChecksum({
+        ...baseEvent,
+        signature: {
+          properties: ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'],
+          checksum: badChecksum,
+        },
+      });
+      assert.strictEqual(res.valid, false, `Checksum inválido '${badChecksum}' debe ser rechazado`);
+      assert.strictEqual(res.calculatedChecksum, undefined, 'No debe exponer el checksum esperado');
+    }
+  });
+
+  // ----------------------------------------------------
+  // 17. Pre-mutation checkout credential validation
+  // ----------------------------------------------------
+  test('17. Security: validateWompiCheckoutCredentials fails fast when integritySecret or publicKey is missing', () => {
+    assert.strictEqual(
+      validateWompiCheckoutCredentials({ publicKey: 'pub_test_1', integritySecret: '' }).valid,
+      false
+    );
+    assert.strictEqual(
+      validateWompiCheckoutCredentials({ publicKey: '', integritySecret: 'sec_1' }).valid,
+      false
+    );
+    assert.strictEqual(
+      validateWompiCheckoutCredentials({ publicKey: 'pub_test_1', integritySecret: 'sec_1' }).valid,
+      true
+    );
+  });
+
+  // ----------------------------------------------------
+  // 18. Explicit WOMPI_ENVIRONMENT priority over NODE_ENV
+  // ----------------------------------------------------
+  test('18. Config: WOMPI_ENVIRONMENT explícito controla el modo sandbox/production', () => {
+    const origNodeEnv = process.env.NODE_ENV;
+    const origWompiEnv = process.env.WOMPI_ENVIRONMENT;
+    const origApiBase = process.env.WOMPI_API_BASE_URL;
+    try {
+      delete process.env.WOMPI_API_BASE_URL;
+      process.env.NODE_ENV = 'production';
+      process.env.WOMPI_ENVIRONMENT = 'sandbox';
+      const sandboxCfg = getWompiConfig();
+      assert.strictEqual(sandboxCfg.isProd, false);
+      assert.strictEqual(sandboxCfg.apiBaseUrl, 'https://sandbox.wompi.co/v1');
+
+      process.env.WOMPI_ENVIRONMENT = 'production';
+      const prodCfg = getWompiConfig();
+      assert.strictEqual(prodCfg.isProd, true);
+      assert.strictEqual(prodCfg.apiBaseUrl, 'https://production.wompi.co/v1');
+    } finally {
+      process.env.NODE_ENV = origNodeEnv;
+      process.env.WOMPI_ENVIRONMENT = origWompiEnv;
+      if (origApiBase === undefined) delete process.env.WOMPI_API_BASE_URL;
+      else process.env.WOMPI_API_BASE_URL = origApiBase;
+    }
   });
 
   console.log(`\n========================================================`);

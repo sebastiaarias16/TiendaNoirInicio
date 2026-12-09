@@ -9,6 +9,7 @@ const User = require('../models/User');
 const authMiddleware = require('../middleware/authMiddleware');
 const {
   getWompiConfig,
+  validateWompiCheckoutCredentials,
   generateIntegritySignature,
   verifyWebhookChecksum,
   fetchTransactionFromWompi,
@@ -22,6 +23,8 @@ const {
   hasUrlTokenParam,
   authorizeOrderAccess,
 } = require('../utils/orderAuthorization');
+
+const WOMPI_ALLOWED_PAYMENT_METHODS = new Set(['CARD', 'NEQUI']);
 
 function buildPaymentStatusPayload(order, includePii, fallbackTxId = undefined) {
   const basePayload = {
@@ -41,6 +44,11 @@ function buildPaymentStatusPayload(order, includePii, fallbackTxId = undefined) 
     paidAt: order.paidAt,
     paymentExpiresAt: order.paymentExpiresAt,
     brebReference: order.brebReference,
+    requiresManualReview: Boolean(
+      order.paymentMetadata &&
+        order.paymentMetadata.lateApprovalReview &&
+        order.paymentMetadata.lateApprovalReview.requiresManualReview
+    ),
   };
 
   if (includePii) {
@@ -51,6 +59,48 @@ function buildPaymentStatusPayload(order, includePii, fallbackTxId = undefined) 
   }
 
   return basePayload;
+}
+
+/**
+ * Atomically transitions an unpaid expired order to EXPIRED / CANCELLED and releases stock once.
+ */
+async function expireOrderAtomically(order, reason) {
+  if (!order || !order._id) return order;
+  const now = new Date();
+  const expiredOrder = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      paymentStatus: { $in: ['PENDING', 'PROCESSING'] },
+      orderStatus: 'PENDING_PAYMENT',
+    },
+    {
+      $set: {
+        paymentStatus: 'EXPIRED',
+        orderStatus: 'CANCELLED',
+        paymentUpdatedAt: now,
+        paymentStatusMessage: 'Tiempo límite de pago expirado. Inventario liberado.',
+      },
+      $push: {
+        paymentAuditTrail: {
+          eventType: 'PAYMENT_EXPIRED',
+          provider: order.paymentProvider || 'WOMPI',
+          reference: order.paymentReference || order.orderNumber,
+          oldStatus: order.paymentStatus,
+          newStatus: 'EXPIRED',
+          timestamp: now,
+          details: { reason },
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (expiredOrder) {
+    await releaseOrderStock(expiredOrder, reason);
+    return expiredOrder;
+  }
+
+  return (await Order.findById(order._id)) || order;
 }
 
 /**
@@ -131,6 +181,14 @@ router.post('/wompi/create', async (req, res) => {
       return res.status(authResult.status).json({ error: authResult.error });
     }
 
+    // Restringir creación de pagos Wompi únicamente a métodos admitidos (CARD, NEQUI)
+    const normalizedOrderMethod = String(order.paymentMethod || '').trim().toUpperCase();
+    if (!WOMPI_ALLOWED_PAYMENT_METHODS.has(normalizedOrderMethod)) {
+      return res.status(400).json({
+        error: 'El método de pago de esta orden no admite procesamiento mediante Wompi.',
+      });
+    }
+
     // Check if already paid
     if (order.paymentStatus === 'APPROVED' || order.orderStatus === 'CONFIRMED') {
       return res.status(400).json({
@@ -150,23 +208,31 @@ router.post('/wompi/create', async (req, res) => {
 
     // Check if expired
     if (order.paymentExpiresAt && new Date() > new Date(order.paymentExpiresAt)) {
-      await releaseOrderStock(order, 'EXPIRED_ON_PAYMENT_INIT');
-      order.paymentStatus = 'EXPIRED';
-      order.orderStatus = 'CANCELLED';
-      await order.save();
+      await expireOrderAtomically(order, 'EXPIRED_ON_PAYMENT_INIT');
       return res.status(409).json({
         error: 'El inventario de esta orden fue liberado tras un intento fallido o expirado. Por favor genera una nueva orden desde el carrito.',
         expired: true,
       });
     }
 
+    // Validar credenciales de integridad ANTES de modificar o persistir la orden
     const config = getWompiConfig();
+    const credsCheck = validateWompiCheckoutCredentials(config);
+    if (!credsCheck.valid) {
+      return res.status(500).json({ error: credsCheck.error });
+    }
+
     const amountInCents = Math.round(Number(order.total) * 100);
     const currency = 'COP';
 
     // Generate unique payment reference: NOIR-YYYY-XXXXXX-TIMESTAMP
     const uniqueRef = `${order.orderNumber || `NOIR-${String(order._id).slice(-6).toUpperCase()}`}-${Date.now()}`;
     const integritySignature = generateIntegritySignature(uniqueRef, amountInCents, currency);
+    if (!integritySignature) {
+      return res.status(500).json({
+        error: 'No fue posible generar la firma de integridad de Wompi.',
+      });
+    }
 
     const frontendBase = process.env.FRONTEND_URL || 'http://localhost:3000';
     const redirectUrl = `${frontendBase}/payment/status?reference=${uniqueRef}`;
@@ -222,150 +288,413 @@ router.post('/wompi/create', async (req, res) => {
 });
 
 /**
+ * Validates authoritative Wompi transaction fields strictly against the stored NOIR order.
+ * Checks transactionId, exact paymentReference, exact amount_in_cents, and currency COP.
+ */
+function validateAuthoritativeWompiTx(order, authoritativeTx, expectedTransactionId = null) {
+  if (!order || !authoritativeTx || typeof authoritativeTx !== 'object') {
+    return { valid: false, reason: 'Transacción autoritativa ausente o inválida.' };
+  }
+
+  const txId = authoritativeTx.id ? String(authoritativeTx.id).trim() : '';
+  const txReference = authoritativeTx.reference ? String(authoritativeTx.reference).trim() : '';
+  const txCurrency = authoritativeTx.currency ? String(authoritativeTx.currency).trim().toUpperCase() : '';
+  const txAmount = Number(authoritativeTx.amount_in_cents);
+  const expectedAmount = Math.round(Number(order.total) * 100);
+
+  if (!txId) {
+    return { valid: false, reason: 'Identificador de transacción Wompi ausente.' };
+  }
+
+  if (expectedTransactionId && txId !== String(expectedTransactionId).trim()) {
+    return {
+      valid: false,
+      reason: 'Discrepancia en el identificador de transacción de Wompi.',
+      details: { expectedTxId: String(expectedTransactionId), receivedTxId: txId },
+    };
+  }
+
+  if (!order.paymentReference || txReference !== order.paymentReference) {
+    return {
+      valid: false,
+      reason: 'Discrepancia en la referencia de pago de la orden.',
+      details: { expectedReference: order.paymentReference, receivedReference: txReference },
+    };
+  }
+
+  if (!Number.isFinite(txAmount) || txAmount !== expectedAmount) {
+    return {
+      valid: false,
+      reason: 'Discrepancia en el monto de la transacción.',
+      details: { expectedAmount, receivedAmount: txAmount },
+    };
+  }
+
+  if (txCurrency !== 'COP') {
+    return {
+      valid: false,
+      reason: 'Discrepancia en la moneda de la transacción (se exige COP).',
+      details: { expectedCurrency: 'COP', receivedCurrency: txCurrency },
+    };
+  }
+
+  return {
+    valid: true,
+    txId,
+    txReference,
+    txCurrency,
+    txAmount,
+    txStatus: String(authoritativeTx.status || '').trim().toUpperCase(),
+    methodType: authoritativeTx.payment_method_type,
+    statusMessage: authoritativeTx.status_message,
+  };
+}
+
+/**
+ * Unified atomic state machine for Wompi transactions (shared by webhook and browser return sync).
+ * Guarantees:
+ *  - Atomic conditional transitions so concurrent webhook + browser return NEVER duplicate approval/invoice/email.
+ *  - Late APPROVED after cancellation or stock release is NEVER silently confirmed; flagged for manual review.
+ *  - Terminal states (APPROVED, DECLINED, FAILED, VOIDED, EXPIRED, CANCELLED) cannot be downgraded by late events.
+ *  - Atomic stock release executes at most once.
+ */
+async function applyAuthoritativeWompiTransaction(
+  order,
+  authoritativeTx,
+  { source = 'WEBHOOK', expectedTransactionId = null } = {}
+) {
+  const validation = validateAuthoritativeWompiTx(order, authoritativeTx, expectedTransactionId);
+  const now = new Date();
+
+  if (!validation.valid) {
+    console.warn(`🚨 Integridad Wompi rechazada (${source}): ${validation.reason}`);
+    if (source === 'WEBHOOK' && order && order._id) {
+      await Order.updateOne(
+        { _id: order._id },
+        {
+          $push: {
+            paymentAuditTrail: {
+              eventType: 'WEBHOOK_INTEGRITY_MISMATCH_REJECTED',
+              provider: 'WOMPI',
+              transactionId: expectedTransactionId || (authoritativeTx && authoritativeTx.id) || null,
+              reference: (authoritativeTx && authoritativeTx.reference) || order.paymentReference,
+              timestamp: now,
+              details: { reason: validation.reason, ...(validation.details || {}) },
+            },
+          },
+        }
+      );
+    }
+    return {
+      ok: false,
+      outcome: 'INTEGRITY_MISMATCH',
+      error: validation.reason,
+      order,
+    };
+  }
+
+  const { txId, txReference, txCurrency, txAmount, txStatus, methodType, statusMessage } = validation;
+
+  // -------------------------------------------------------------------------
+  // 1. APPROVED: Atomic transition ONLY from active, reserved, non-cancelled state
+  // -------------------------------------------------------------------------
+  if (txStatus === 'APPROVED') {
+    const approvedOrder = await Order.findOneAndUpdate(
+      {
+        _id: order._id,
+        paymentStatus: { $in: ['PENDING', 'PROCESSING'] },
+        orderStatus: { $nin: ['CONFIRMED', 'CANCELLED', 'SHIPPED', 'DELIVERED'] },
+        stockReserved: true,
+        stockReleased: false,
+      },
+      {
+        $set: {
+          paymentStatus: 'APPROVED',
+          orderStatus: 'CONFIRMED',
+          paymentTransactionId: txId,
+          paymentMethodType: methodType || order.paymentMethod,
+          paidAt: now,
+          paymentUpdatedAt: now,
+          paymentStatusMessage: 'Transacción aprobada por Wompi.',
+        },
+        $push: {
+          paymentAuditTrail: {
+            eventType: source === 'WEBHOOK' ? 'PAYMENT_APPROVED' : 'PAYMENT_APPROVED_SYNC',
+            provider: 'WOMPI',
+            transactionId: txId,
+            reference: txReference,
+            oldStatus: order.paymentStatus,
+            newStatus: 'APPROVED',
+            timestamp: now,
+            details: { methodType, amountInCents: txAmount, currency: txCurrency, source },
+          },
+        },
+      },
+      { new: true }
+    );
+
+    if (approvedOrder) {
+      // Only the single caller that wins the atomic claim triggers invoice & email side effects
+      await processApprovedOrderSideEffects(approvedOrder);
+      console.log(`✅ Orden ${approvedOrder.orderNumber} confirmada y pagada atómicamente vía Wompi (${source}).`);
+      return { ok: true, outcome: 'APPROVED', order: approvedOrder };
+    }
+
+    const freshOrder = (await Order.findById(order._id)) || order;
+
+    if (freshOrder.paymentStatus === 'APPROVED') {
+      console.log(`ℹ️ Orden ${freshOrder.orderNumber} ya se encuentra APPROVED. Respuesta idempotente (${source}).`);
+      return { ok: true, outcome: 'ALREADY_APPROVED', order: freshOrder };
+    }
+
+    // Late approval after cancellation, expiration, or stock release:
+    // NEVER confirm silently and NEVER trigger invoice/confirmation email.
+    const lateReviewPayload = {
+      requiresManualReview: true,
+      reason: 'APPROVED_AFTER_STOCK_RELEASE_OR_CANCELLATION',
+      transactionId: txId,
+      reference: txReference,
+      amountInCents: txAmount,
+      currency: txCurrency,
+      detectedAt: now,
+      previousPaymentStatus: freshOrder.paymentStatus,
+      previousOrderStatus: freshOrder.orderStatus,
+      source,
+    };
+
+    const flaggedOrder = await Order.findOneAndUpdate(
+      {
+        _id: freshOrder._id,
+        paymentStatus: { $ne: 'APPROVED' },
+        orderStatus: { $ne: 'CONFIRMED' },
+        'paymentMetadata.lateApprovalReview.transactionId': { $ne: txId },
+      },
+      {
+        $set: {
+          paymentTransactionId: txId,
+          paymentUpdatedAt: now,
+          paymentStatusMessage:
+            'Pago aprobado tardíamente tras cancelación o liberación de inventario. Requiere revisión manual para re-asignación o reembolso.',
+          'paymentMetadata.lateApprovalReview': lateReviewPayload,
+        },
+        $push: {
+          paymentAuditTrail: {
+            eventType: 'LATE_PAYMENT_APPROVED_REQUIRES_MANUAL_REVIEW',
+            provider: 'WOMPI',
+            transactionId: txId,
+            reference: txReference,
+            oldStatus: freshOrder.paymentStatus,
+            newStatus: freshOrder.paymentStatus,
+            timestamp: now,
+            details: {
+              stockReleased: freshOrder.stockReleased,
+              stockReserved: freshOrder.stockReserved,
+              orderStatus: freshOrder.orderStatus,
+              amountInCents: txAmount,
+              source,
+            },
+          },
+        },
+      },
+      { new: true }
+    );
+
+    const finalReviewOrder = flaggedOrder || (await Order.findById(freshOrder._id)) || freshOrder;
+    console.warn(
+      `⚠️ Pago tardío APPROVED detectado en orden ${finalReviewOrder.orderNumber} (estado=${finalReviewOrder.paymentStatus}/${finalReviewOrder.orderStatus}, stockReleased=${finalReviewOrder.stockReleased}). Marcado para revisión manual.`
+    );
+    return {
+      ok: true,
+      outcome: 'LATE_APPROVAL_REQUIRES_REVIEW',
+      requiresManualReview: true,
+      order: finalReviewOrder,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. DECLINED / ERROR / VOIDED: Atomic transition ONLY from active states
+  // -------------------------------------------------------------------------
+  if (txStatus === 'DECLINED' || txStatus === 'ERROR' || txStatus === 'VOIDED') {
+    const targetFailureStatus = txStatus === 'DECLINED' ? 'DECLINED' : 'FAILED';
+    const failedOrder = await Order.findOneAndUpdate(
+      {
+        _id: order._id,
+        paymentStatus: { $in: ['PENDING', 'PROCESSING'] },
+        orderStatus: { $nin: ['CONFIRMED', 'CANCELLED', 'SHIPPED', 'DELIVERED'] },
+      },
+      {
+        $set: {
+          paymentStatus: targetFailureStatus,
+          paymentTransactionId: txId,
+          paymentStatusMessage: statusMessage || 'Pago no aprobado por la entidad financiera.',
+          paymentUpdatedAt: now,
+        },
+        $push: {
+          paymentAuditTrail: {
+            eventType: source === 'WEBHOOK' ? `PAYMENT_${txStatus}` : `PAYMENT_${txStatus}_SYNC`,
+            provider: 'WOMPI',
+            transactionId: txId,
+            reference: txReference,
+            oldStatus: order.paymentStatus,
+            newStatus: targetFailureStatus,
+            timestamp: now,
+            details: { statusMessage, source },
+          },
+        },
+      },
+      { new: true }
+    );
+
+    if (failedOrder) {
+      await releaseOrderStock(failedOrder, `WOMPI_${txStatus}`);
+      console.log(`❌ Orden ${failedOrder.orderNumber}: Pago ${txStatus}. Stock reintegrado atómicamente.`);
+      return { ok: true, outcome: targetFailureStatus, order: failedOrder };
+    }
+
+    const freshOrder = (await Order.findById(order._id)) || order;
+    return { ok: true, outcome: 'IGNORED_TERMINAL', order: freshOrder };
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. PENDING: Atomic transition ONLY from PENDING -> PROCESSING (never downgrades terminal states)
+  // -------------------------------------------------------------------------
+  if (txStatus === 'PENDING') {
+    const processingOrder = await Order.findOneAndUpdate(
+      {
+        _id: order._id,
+        paymentStatus: 'PENDING',
+        orderStatus: 'PENDING_PAYMENT',
+        stockReleased: false,
+      },
+      {
+        $set: {
+          paymentStatus: 'PROCESSING',
+          paymentTransactionId: txId,
+          paymentUpdatedAt: now,
+        },
+        $push: {
+          paymentAuditTrail: {
+            eventType: source === 'WEBHOOK' ? 'PAYMENT_PENDING' : 'PAYMENT_PENDING_SYNC',
+            provider: 'WOMPI',
+            transactionId: txId,
+            reference: txReference,
+            oldStatus: 'PENDING',
+            newStatus: 'PROCESSING',
+            timestamp: now,
+            details: { source },
+          },
+        },
+      },
+      { new: true }
+    );
+
+    if (processingOrder) {
+      console.log(`⏳ Orden ${processingOrder.orderNumber}: Transacción en procesamiento por la red.`);
+      return { ok: true, outcome: 'PROCESSING', order: processingOrder };
+    }
+
+    const freshOrder = (await Order.findById(order._id)) || order;
+    return { ok: true, outcome: 'IGNORED_LATE_PENDING', order: freshOrder };
+  }
+
+  return { ok: true, outcome: 'IGNORED_UNHANDLED_STATUS', order };
+}
+
+/**
  * 📌 POST /api/payments/wompi/webhook
  * Handles transaction.updated events sent by Wompi.
- * Enforces checksum signature verification, idempotency, and server-side verification.
+ * Enforces checksum signature verification (timingSafeEqual), event filtering,
+ * authoritative server-side Wompi verification, and atomic idempotent transitions.
  */
 router.post('/wompi/webhook', async (req, res) => {
   try {
     const eventBody = req.body;
 
-    if (!eventBody || !eventBody.event || !eventBody.data || !eventBody.data.transaction) {
+    if (!eventBody || typeof eventBody !== 'object' || !eventBody.event || !eventBody.data) {
       return res.status(400).json({ error: 'Estructura del webhook no reconocida.' });
     }
 
-    // 1. Verify webhook signature / checksum
+    // 1. Verify webhook signature / checksum BEFORE processing or ignoring any event
     const checksumResult = verifyWebhookChecksum(eventBody);
     if (!checksumResult.valid) {
       console.warn('🚨 Webhook rechazado por firma inválida:', checksumResult.error);
       return res.status(401).json({ error: 'Firma de autenticidad del webhook inválida.' });
     }
 
-    const tx = eventBody.data.transaction;
-    const {
-      id: transactionId,
-      status: transactionStatus,
-      reference,
-      amount_in_cents: amountInCents,
-      currency,
-      payment_method_type: methodType,
-      status_message: statusMessage,
-    } = tx;
+    // 2. Ignore valid non-transaction events with HTTP 200 to prevent unnecessary Wompi retries
+    if (eventBody.event !== 'transaction.updated') {
+      return res.status(200).json({
+        message: 'Evento válido ignorado (tipo de evento no procesado).',
+        ignored: true,
+        event: eventBody.event,
+      });
+    }
 
+    const tx = eventBody.data.transaction;
+    if (!tx || typeof tx !== 'object' || !tx.id || !tx.reference) {
+      return res.status(400).json({ error: 'Datos de transacción incompletos en el webhook.' });
+    }
+
+    const { id: transactionId, status: transactionStatus, reference } = tx;
     console.log(`🔔 Webhook Wompi recibido: Evento=${eventBody.event}, TxId=${transactionId}, Ref=${reference}, Status=${transactionStatus}`);
 
-    // 2. Locate the corresponding NOIR order
+    // 3. Locate the corresponding NOIR order
     const order = await Order.findOne({ paymentReference: reference });
     if (!order) {
       console.warn(`⚠️ Orden NOIR no encontrada para la referencia ${reference}`);
       return res.status(404).json({ error: 'Orden no encontrada para la referencia provista.' });
     }
 
-    // 3. Verify transaction authoritatively against Wompi API if private key is present
-    const verifiedTx = await fetchTransactionFromWompi(transactionId);
-    const authoritativeStatus = verifiedTx ? verifiedTx.status : transactionStatus;
-    const authoritativeAmount = verifiedTx ? verifiedTx.amount_in_cents : amountInCents;
-
-    // 4. Validate amount and currency
-    const expectedAmountInCents = Math.round(Number(order.total) * 100);
-    if (authoritativeAmount !== expectedAmountInCents || currency !== 'COP') {
-      console.error(`🚨 Discrepancia de monto o moneda: Esperado ${expectedAmountInCents} COP, Recibido ${authoritativeAmount} ${currency}`);
-      order.paymentAuditTrail.push({
-        eventType: 'WEBHOOK_AMOUNT_MISMATCH_REJECTED',
-        provider: 'WOMPI',
-        transactionId,
-        reference,
-        timestamp: new Date(),
-        details: { expected: expectedAmountInCents, received: authoritativeAmount, currency },
-      });
-      await order.save();
-      return res.status(400).json({ error: 'Discrepancia en monto o moneda de la transacción.' });
+    // 4. Verify transaction authoritatively against Wompi API when private key is configured
+    const config = getWompiConfig();
+    let authoritativeTx = tx;
+    if (config.privateKey) {
+      const verifiedTx = await fetchTransactionFromWompi(transactionId);
+      if (!verifiedTx) {
+        return res.status(502).json({
+          error: 'No fue posible verificar autoritativamente la transacción con Wompi. Reintentar.',
+        });
+      }
+      authoritativeTx = verifiedTx;
     }
 
-    // 5. Idempotency Check: if already approved, do not perform duplicate side effects
-    if (order.paymentStatus === 'APPROVED') {
-      console.log(`ℹ️ Orden ${order.orderNumber} ya se encuentra APPROVED. Respuesta idempotente enviada.`);
-      return res.status(200).json({ message: 'Evento recibido e ignorado por idempotencia (orden ya aprobada).' });
+    // 5. Apply atomic, idempotent state transition
+    const result = await applyAuthoritativeWompiTransaction(order, authoritativeTx, {
+      source: 'WEBHOOK',
+      expectedTransactionId: transactionId,
+    });
+
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
     }
 
-    // 6. State Machine Transitions
-    const oldPaymentStatus = order.paymentStatus;
-
-    if (authoritativeStatus === 'APPROVED') {
-      order.paymentStatus = 'APPROVED';
-      order.orderStatus = 'CONFIRMED';
-      order.paymentTransactionId = transactionId;
-      order.paymentMethodType = methodType || order.paymentMethod;
-      order.paidAt = new Date();
-      order.paymentUpdatedAt = new Date();
-      order.paymentStatusMessage = 'Transacción aprobada por Wompi.';
-
-      order.paymentAuditTrail.push({
-        eventType: 'PAYMENT_APPROVED',
-        provider: 'WOMPI',
-        transactionId,
-        reference,
-        oldStatus: oldPaymentStatus,
-        newStatus: 'APPROVED',
-        timestamp: new Date(),
-        details: { methodType, amountInCents },
+    const finalOrder = result.order;
+    if (result.outcome === 'ALREADY_APPROVED') {
+      return res.status(200).json({
+        message: 'Evento recibido e ignorado por idempotencia (orden ya aprobada).',
+        alreadyApproved: true,
+        orderNumber: finalOrder.orderNumber,
+        paymentStatus: finalOrder.paymentStatus,
+        orderStatus: finalOrder.orderStatus,
       });
+    }
 
-      await order.save();
-
-      // Side effects: PDF invoice and email
-      await processApprovedOrderSideEffects(order);
-      console.log(`✅ Orden ${order.orderNumber} confirmada y pagada exitosamente vía Wompi.`);
-    } else if (
-      authoritativeStatus === 'DECLINED' ||
-      authoritativeStatus === 'ERROR' ||
-      authoritativeStatus === 'VOIDED'
-    ) {
-      order.paymentStatus = authoritativeStatus === 'DECLINED' ? 'DECLINED' : 'FAILED';
-      order.paymentTransactionId = transactionId;
-      order.paymentStatusMessage = statusMessage || 'Pago no aprobado por la entidad financiera.';
-      order.paymentUpdatedAt = new Date();
-
-      // Release reserved stock safely back into inventory (idempotent)
-      await releaseOrderStock(order, `WOMPI_${authoritativeStatus}`);
-
-      order.paymentAuditTrail.push({
-        eventType: `PAYMENT_${authoritativeStatus}`,
-        provider: 'WOMPI',
-        transactionId,
-        reference,
-        oldStatus: oldPaymentStatus,
-        newStatus: order.paymentStatus,
-        timestamp: new Date(),
-        details: { statusMessage },
+    if (result.outcome === 'LATE_APPROVAL_REQUIRES_REVIEW') {
+      return res.status(200).json({
+        message: 'Pago aprobado tardíamente registrado para revisión manual (inventario ya liberado o orden cancelada).',
+        requiresManualReview: true,
+        orderNumber: finalOrder.orderNumber,
+        paymentStatus: finalOrder.paymentStatus,
+        orderStatus: finalOrder.orderStatus,
       });
-
-      await order.save();
-      console.log(`❌ Orden ${order.orderNumber}: Pago ${authoritativeStatus}. Stock reintegrado.`);
-    } else if (authoritativeStatus === 'PENDING') {
-      order.paymentStatus = 'PROCESSING';
-      order.paymentTransactionId = transactionId;
-      order.paymentUpdatedAt = new Date();
-
-      order.paymentAuditTrail.push({
-        eventType: 'PAYMENT_PENDING',
-        provider: 'WOMPI',
-        transactionId,
-        reference,
-        oldStatus: oldPaymentStatus,
-        newStatus: 'PROCESSING',
-        timestamp: new Date(),
-      });
-
-      await order.save();
-      console.log(`⏳ Orden ${order.orderNumber}: Transacción en procesamiento por la red.`);
     }
 
     return res.status(200).json({
       message: 'Webhook procesado exitosamente',
-      orderNumber: order.orderNumber,
-      paymentStatus: order.paymentStatus,
-      orderStatus: order.orderStatus,
+      outcome: result.outcome,
+      orderNumber: finalOrder.orderNumber,
+      paymentStatus: finalOrder.paymentStatus,
+      orderStatus: finalOrder.orderStatus,
     });
   } catch (error) {
     console.error('❌ Error procesando webhook de Wompi:', error.message);
@@ -401,40 +730,43 @@ router.get('/:orderId', async (req, res) => {
       return res.status(authResult.status).json({ error: authResult.error });
     }
 
-    // Check expiration on access
+    // Check expiration on access (atomic to prevent race with simultaneous Wompi approval)
+    let currentOrder = order;
     if (
-      order.paymentStatus === 'PENDING' &&
-      order.paymentExpiresAt &&
-      new Date() > new Date(order.paymentExpiresAt)
+      currentOrder.paymentStatus === 'PENDING' &&
+      currentOrder.paymentExpiresAt &&
+      new Date() > new Date(currentOrder.paymentExpiresAt)
     ) {
-      await releaseOrderStock(order, 'EXPIRED_ON_STATUS_CHECK');
-      order.paymentStatus = 'EXPIRED';
-      order.orderStatus = 'CANCELLED';
-      await order.save();
+      currentOrder = await expireOrderAtomically(currentOrder, 'EXPIRED_ON_STATUS_CHECK');
     }
 
     return res.json({
-      orderId: order._id,
-      orderNumber: order.orderNumber,
-      total: order.total,
-      subtotal: order.subtotal,
-      shippingCost: order.shippingCost,
-      city: order.city,
-      customerName: order.customerName,
-      customerEmail: order.customerEmail,
-      phone: order.phone,
-      shippingAddress: order.shippingAddress,
-      paymentMethod: order.paymentMethod,
-      paymentProvider: order.paymentProvider,
-      paymentStatus: order.paymentStatus,
-      orderStatus: order.orderStatus,
-      paymentReference: order.paymentReference,
-      paymentTransactionId: order.paymentTransactionId,
-      paymentStatusMessage: order.paymentStatusMessage,
-      paidAt: order.paidAt,
-      paymentExpiresAt: order.paymentExpiresAt,
-      brebReference: order.brebReference,
-      items: order.products.map((p) => ({
+      orderId: currentOrder._id,
+      orderNumber: currentOrder.orderNumber,
+      total: currentOrder.total,
+      subtotal: currentOrder.subtotal,
+      shippingCost: currentOrder.shippingCost,
+      city: currentOrder.city,
+      customerName: currentOrder.customerName,
+      customerEmail: currentOrder.customerEmail,
+      phone: currentOrder.phone,
+      shippingAddress: currentOrder.shippingAddress,
+      paymentMethod: currentOrder.paymentMethod,
+      paymentProvider: currentOrder.paymentProvider,
+      paymentStatus: currentOrder.paymentStatus,
+      orderStatus: currentOrder.orderStatus,
+      paymentReference: currentOrder.paymentReference,
+      paymentTransactionId: currentOrder.paymentTransactionId,
+      paymentStatusMessage: currentOrder.paymentStatusMessage,
+      paidAt: currentOrder.paidAt,
+      paymentExpiresAt: currentOrder.paymentExpiresAt,
+      brebReference: currentOrder.brebReference,
+      requiresManualReview: Boolean(
+        currentOrder.paymentMetadata &&
+          currentOrder.paymentMetadata.lateApprovalReview &&
+          currentOrder.paymentMetadata.lateApprovalReview.requiresManualReview
+      ),
+      items: (currentOrder.products || []).map((p) => ({
         productId: p.productId?._id || p.productId,
         nombre: p.nombre || p.productId?.nombre || 'Prenda NOIR',
         cantidad: p.quantity,
@@ -451,98 +783,16 @@ router.get('/:orderId', async (req, res) => {
 });
 
 /**
- * Authoritative synchronization helper: queries Wompi transaction and updates order state.
- * Validates reference, amount in cents, and currency COP.
- * Guarantees idempotency and executes side effects (PDF/email) once.
+ * Authoritative synchronization helper: queries Wompi transaction and updates order state
+ * through the same atomic state machine used by the webhook.
  */
-async function syncOrderWithWompiTx(order, wompiTx) {
+async function syncOrderWithWompiTx(order, wompiTx, expectedTransactionId = null) {
   if (!order || !wompiTx) return order;
-
-  // Idempotency: if already approved, do not perform duplicate transitions
-  if (order.paymentStatus === 'APPROVED') {
-    return order;
-  }
-
-  const {
-    id: transactionId,
-    status: transactionStatus,
-    reference,
-    amount_in_cents: amountInCents,
-    currency,
-    payment_method_type: methodType,
-    status_message: statusMessage,
-  } = wompiTx;
-
-  const expectedAmountInCents = Math.round(Number(order.total) * 100);
-  if (
-    reference !== order.paymentReference ||
-    amountInCents !== expectedAmountInCents ||
-    currency !== 'COP'
-  ) {
-    console.warn(
-      `🚨 Discrepancia al sincronizar Wompi: RefEsperada=${order.paymentReference}, RefRecibida=${reference}, MontoEsperado=${expectedAmountInCents}, MontoRecibido=${amountInCents}, Moneda=${currency}`
-    );
-    return order;
-  }
-
-  const oldPaymentStatus = order.paymentStatus;
-
-  if (transactionStatus === 'APPROVED') {
-    order.paymentStatus = 'APPROVED';
-    order.orderStatus = 'CONFIRMED';
-    order.paymentTransactionId = transactionId;
-    order.paymentMethodType = methodType || order.paymentMethod;
-    order.paidAt = order.paidAt || new Date();
-    order.paymentUpdatedAt = new Date();
-    order.paymentStatusMessage = 'Transacción aprobada por Wompi.';
-
-    order.paymentAuditTrail.push({
-      eventType: 'PAYMENT_APPROVED_SYNC',
-      provider: 'WOMPI',
-      transactionId,
-      reference,
-      oldStatus: oldPaymentStatus,
-      newStatus: 'APPROVED',
-      timestamp: new Date(),
-      details: { methodType, amountInCents },
-    });
-
-    await order.save();
-    await processApprovedOrderSideEffects(order);
-    console.log(`✅ Orden ${order.orderNumber} confirmada y pagada exitosamente vía sincronización con Wompi.`);
-  } else if (
-    transactionStatus === 'DECLINED' ||
-    transactionStatus === 'ERROR' ||
-    transactionStatus === 'VOIDED'
-  ) {
-    order.paymentStatus = transactionStatus === 'DECLINED' ? 'DECLINED' : 'FAILED';
-    order.paymentTransactionId = transactionId;
-    order.paymentStatusMessage = statusMessage || 'Pago no aprobado por la entidad financiera.';
-    order.paymentUpdatedAt = new Date();
-
-    await releaseOrderStock(order, `WOMPI_${transactionStatus}`);
-
-    order.paymentAuditTrail.push({
-      eventType: `PAYMENT_${transactionStatus}_SYNC`,
-      provider: 'WOMPI',
-      transactionId,
-      reference,
-      oldStatus: oldPaymentStatus,
-      newStatus: order.paymentStatus,
-      timestamp: new Date(),
-      details: { statusMessage },
-    });
-
-    await order.save();
-    console.log(`❌ Orden ${order.orderNumber}: Pago ${transactionStatus} sincronizado. Stock reintegrado.`);
-  } else if (transactionStatus === 'PENDING') {
-    order.paymentStatus = 'PROCESSING';
-    order.paymentTransactionId = transactionId;
-    order.paymentUpdatedAt = new Date();
-    await order.save();
-  }
-
-  return order;
+  const result = await applyAuthoritativeWompiTransaction(order, wompiTx, {
+    source: 'SYNC',
+    expectedTransactionId: expectedTransactionId || wompiTx.id || null,
+  });
+  return result.order || order;
 }
 
 /**
@@ -572,7 +822,7 @@ router.get('/status/by-reference/:reference', async (req, res) => {
     if (queryTxId && order.paymentStatus !== 'APPROVED') {
       const wompiTx = await fetchTransactionFromWompi(queryTxId);
       if (wompiTx) {
-        order = await syncOrderWithWompiTx(order, wompiTx);
+        order = await syncOrderWithWompiTx(order, wompiTx, queryTxId);
       }
     }
 
@@ -612,7 +862,7 @@ router.get('/status/by-transaction/:transactionId', async (req, res) => {
           order = await Order.findOne({ paymentReference: wompiTx.reference });
         }
         if (order) {
-          order = await syncOrderWithWompiTx(order, wompiTx);
+          order = await syncOrderWithWompiTx(order, wompiTx, transactionId);
         }
       }
     }
